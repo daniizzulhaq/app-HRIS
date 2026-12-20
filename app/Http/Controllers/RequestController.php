@@ -1,0 +1,271 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Employee;
+use App\Services\Activity;
+use App\Services\PayrollService;
+use App\Support\Approval;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+
+class RequestController extends Controller
+{
+    private function scope()
+    {
+        return DB::table('leave_requests')->where(function ($q) {
+            $u = auth()->user();
+            if (in_array($u->role, ['spv_hrd', 'owner'])) {
+                $q->whereRaw('1 = 1');
+            } elseif ($u->role === 'hrd_payroll') {
+                $q->whereIn('leave_requests.status', Approval::FINAL)->orWhere('leave_requests.employee_id', $u->employee_id);
+            } elseif (in_array($u->role, ['leader', 'manager'])) {
+                $q->where('leave_requests.approver_employee_id', $u->employee_id)->orWhere('leave_requests.management_employee_id', $u->employee_id)->orWhere('leave_requests.employee_id', $u->employee_id);
+            } else {
+                $q->where('leave_requests.employee_id', $u->employee_id);
+            }
+        });
+    }
+
+    /** Tahap yang dapat diputuskan pengguna saat ini untuk sebuah pengajuan, atau null. */
+    private function stage(object $row): ?string
+    {
+        $u = auth()->user();
+        if ((int) $row->employee_id === (int) $u->employee_id) {
+            return null;
+        }
+
+        return match (true) {
+            $row->status === 'Menunggu atasan' && in_array($u->role, Approval::APPROVER_ROLES, true) && (int) $row->approver_employee_id === (int) $u->employee_id => 'atasan',
+            $row->status === 'Menunggu verifikasi HRD' && $u->role === 'spv_hrd' && $row->leader_by && (int) $row->leader_by !== (int) $u->id => 'hrd',
+            $row->status === 'Menunggu persetujuan manajemen' && $u->role === 'owner' && (int) $row->leader_by !== (int) $u->id => 'manajemen',
+            default => null,
+        };
+    }
+
+    public function index(Request $r)
+    {
+        $q = $this->scope()->join('employees', 'employees.id', '=', 'leave_requests.employee_id');
+        if ($r->filled('status')) {
+            $q->where('leave_requests.status', $r->string('status')->toString());
+        }
+        $rows = $q->select('leave_requests.*', 'employees.name', 'employees.employee_number', 'employees.leave_quota')->orderByDesc('leave_requests.id')->paginate(12)->withQueryString();
+        $rows->getCollection()->transform(function ($row) {
+            $row->stage = $this->stage($row);
+            if ($row->stage === 'hrd' && $row->type !== 'Lembur') {
+                $year = (int) substr($row->start_date, 0, 4);
+                $row->quota_left = $row->leave_quota - $this->quotaUsed($row->employee_id, $year, $row->id);
+                $row->request_days = $this->workingDays((array) $row, $year);
+            }
+
+            return $row;
+        });
+
+        return view('requests', ['rows' => $rows, 'reviewers' => DB::table('users')->pluck('name', 'id'), 'leaders' => DB::table('employees')->pluck('name', 'id')]);
+    }
+
+    public function store(Request $r, PayrollService $service)
+    {
+        $d = $r->validate(['type' => 'required|in:Cuti,Izin,Sakit,Lembur', 'start_date' => 'required|date', 'end_date' => 'required|date|after_or_equal:start_date', 'hours' => 'nullable|numeric|min:0|max:16', 'reason' => 'required|string|max:2000', 'attachment' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:5120']);
+        abort_if(auth()->user()->role === 'employee' && $d['type'] !== 'Cuti', 403, 'Akun karyawan menggunakan fitur pengajuan cuti.');
+        $r->validate(['end_date' => 'before_or_equal:'.Carbon::parse($d['start_date'])->addDays(60)->toDateString()]);
+        $e = Employee::findOrFail(auth()->user()->employee_id);
+        abort_unless($e->status === 'Aktif', 422, 'Hanya karyawan aktif yang dapat mengajukan.');
+        abort_unless(Approval::hasApprover($e), 422, 'Atasan langsung (Leader / Manager) dengan akun aktif belum ditetapkan. Hubungi HRD untuk melengkapi data atasan.');
+        abort_if($d['start_date'] < $e->joined_at->toDateString() || ($e->ended_at && $d['end_date'] > $e->ended_at->toDateString()), 422, 'Pengajuan berada di luar masa kerja.');
+        if ($d['type'] === 'Lembur') {
+            $r->validate(['hours' => 'required|numeric|gt:0|max:16', 'end_date' => 'same:start_date']);
+        } else {
+            $d['hours'] = 0;
+        }
+        $path = null;
+        $overQuota = false;
+        try {
+            DB::transaction(function () use ($r, $d, $e, $service, &$path, &$overQuota) {
+                Employee::whereKey($e->id)->lockForUpdate()->first();
+                $this->lockMonths($d, $service);
+                $this->checkOverlap($d, $e->id);
+                if ($d['type'] === 'Cuti') {
+                    // Kuota tidak memblokir pengajuan: HRD menentukan kategori (mis. Potong Gaji) saat verifikasi.
+                    $overQuota = ! $this->quotaFits($d + ['category' => null], $e);
+                }
+                if ($r->hasFile('attachment')) {
+                    $path = $r->file('attachment')->store('requests', 'local');
+                }
+                $id = DB::table('leave_requests')->insertGetId(array_diff_key($d, ['attachment' => 1]) + ['employee_id' => $e->id, 'approver_employee_id' => $e->manager_id, 'management_employee_id' => Approval::management($e->id, $e->manager_id), 'status' => 'Menunggu atasan', 'attachment' => $path, 'created_at' => now(), 'updated_at' => now()]);
+                Activity::log('Mengajukan '.$d['type'], 'Pengajuan', $id);
+                Activity::notify([], 'Pengajuan '.$d['type'].' dari '.$e->name, '/requests', $e->manager_id);
+            });
+        } catch (\Throwable $e) {
+            if ($path) {
+                Storage::disk('local')->delete($path);
+            }throw $e;
+        }
+
+        return back()->with('success', $overQuota ? 'Pengajuan dikirim. Catatan: jumlah hari melebihi sisa kuota cuti, HRD dapat mengkategorikannya sebagai potong gaji.' : 'Pengajuan berhasil dikirim.');
+    }
+
+    private function lockMonths(array $d, PayrollService $service)
+    {
+        for ($m = Carbon::parse($d['start_date'])->startOfMonth(); $m->lte(Carbon::parse($d['end_date'])->startOfMonth()); $m->addMonth()) {
+            $service->mutableMonth($m->format('Y-m'));
+        }
+    }
+
+    private function checkOverlap(array $d, int $employee, ?int $except = null)
+    {
+        $q = DB::table('leave_requests')->where('employee_id', $employee)->whereIn('status', Approval::ACTIVE)->where('start_date', '<=', $d['end_date'])->where('end_date', '>=', $d['start_date'])->when($except, fn ($q) => $q->where('id', '!=', $except));
+        if ($d['type'] === 'Lembur') {
+            $q->where('type', 'Lembur');
+        } else {
+            $q->where('type', '!=', 'Lembur');
+        }
+        if ($q->exists()) {
+            throw ValidationException::withMessages(['start_date' => 'Ada pengajuan aktif yang bertumpang tindih pada tanggal ini.']);
+        }
+    }
+
+    /** Cuti tahunan memotong kuota; pengajuan Cuti yang belum dikategorikan HRD dihitung sementara. */
+    private function consumesQuota(array $r): bool
+    {
+        return ($r['category'] ?? null) === 'Cuti Tahunan' || (empty($r['category']) && $r['type'] === 'Cuti');
+    }
+
+    private function workingDays(array $r, int $year): int
+    {
+        $total = 0;
+        for ($day = Carbon::parse(max($r['start_date'], $year.'-01-01')); $day->lte(Carbon::parse(min($r['end_date'], $year.'-12-31'))); $day->addDay()) {
+            if (app(PayrollService::class)->workingDay($day, app(PayrollService::class)->policy($day->format('Y-m')))) {
+                $total++;
+            }
+        }
+
+        return $total;
+    }
+
+    private function quotaUsed(int $employee, int $year, ?int $except = null): int
+    {
+        return DB::table('leave_requests')->where('employee_id', $employee)->whereIn('status', Approval::ACTIVE)->where('start_date', '<=', $year.'-12-31')->where('end_date', '>=', $year.'-01-01')->when($except, fn ($q) => $q->where('id', '!=', $except))->get()
+            ->map(fn ($r) => (array) $r)->filter(fn ($r) => $this->consumesQuota($r))->sum(fn ($r) => $this->workingDays($r, $year));
+    }
+
+    private function quotaFits(array $d, Employee $employee, ?int $except = null): bool
+    {
+        foreach (range((int) substr($d['start_date'], 0, 4), (int) substr($d['end_date'], 0, 4)) as $year) {
+            if ($this->quotaUsed($employee->id, $year, $except) + $this->workingDays($d, $year) > $employee->leave_quota) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function checkQuota(array $d, Employee $employee, ?int $except = null)
+    {
+        if ($this->consumesQuota($d) && ! $this->quotaFits($d, $employee, $except)) {
+            throw ValidationException::withMessages(['category' => 'Sisa kuota cuti tahunan tidak mencukupi. Pilih kategori Potong Gaji atau tolak pengajuan.']);
+        }
+    }
+
+    public function review(Request $r, int $id, PayrollService $service)
+    {
+        abort_unless(in_array(auth()->user()->role, [...Approval::APPROVER_ROLES]), 403);
+        $d = $r->validate(['status' => 'required|in:Disetujui,Ditolak', 'review_note' => 'required|string|max:2000', 'category' => ['nullable', Rule::in(array_keys(Approval::CATEGORIES))]]);
+        DB::transaction(function () use ($id, $d, $service) {
+            $row = $this->scope()->where('leave_requests.id', $id)->first();
+            abort_unless($row, 404);
+            abort_if($row->employee_id === auth()->user()->employee_id, 403, 'Pengajuan sendiri harus disetujui pengguna lain.');
+            Employee::whereKey($row->employee_id)->lockForUpdate()->first();
+            $row = DB::table('leave_requests')->where('id', $id)->lockForUpdate()->first();
+            $stage = $this->stage($row);
+            abort_unless($stage, 422, 'Tahap atau penanggung jawab pengajuan tidak sesuai.');
+            $this->lockMonths((array) $row, $service);
+            $approve = $d['status'] === 'Disetujui';
+            $employee = Employee::findOrFail($row->employee_id);
+
+            if ($stage === 'atasan') {
+                $update = ['leader_by' => auth()->id(), 'leader_at' => now(), 'leader_note' => $d['review_note']];
+                $status = $approve ? 'Menunggu verifikasi HRD' : 'Ditolak';
+            } elseif ($stage === 'hrd') {
+                $category = $row->type === 'Lembur' ? null : ($d['category'] ?? null);
+                if ($approve && $row->type !== 'Lembur' && ! $category) {
+                    throw ValidationException::withMessages(['category' => 'Pilih kategori hasil review cuti.']);
+                }
+                $update = ['reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'review_note' => $d['review_note']];
+                if ($approve) {
+                    $row->category = $category;
+                    $this->checkQuota((array) $row, $employee, $id);
+                    $management = Approval::management($row->employee_id, $row->approver_employee_id);
+                    $update += ['category' => $category, 'management_employee_id' => $management];
+                    $status = $management ? 'Menunggu persetujuan manajemen' : 'Terverifikasi';
+                } else {
+                    $status = 'Ditolak';
+                }
+            } else {
+                $update = ['management_by' => auth()->id(), 'management_at' => now(), 'management_note' => $d['review_note']];
+                if ($approve) {
+                    $this->checkQuota((array) $row, $employee, $id);
+                }
+                $status = $approve ? 'Terverifikasi' : 'Ditolak';
+            }
+
+            DB::table('leave_requests')->where('id', $id)->update($update + ['status' => $status, 'updated_at' => now()]);
+            if ($status === 'Terverifikasi' && $row->type !== 'Lembur') {
+                $this->record($row, $service);
+            }
+            Activity::log($status, 'Pengajuan', $id);
+            Activity::notify([], 'Pengajuan '.$row->type.': '.$status, '/requests', $row->employee_id);
+            if ($status === 'Menunggu verifikasi HRD') {
+                Activity::notify(['spv_hrd'], 'Verifikasi '.$row->type.' #'.$id, '/requests');
+            } elseif ($status === 'Menunggu persetujuan manajemen') {
+                Activity::notify(['owner'], 'Persetujuan manajemen '.$row->type.' #'.$id, '/requests');
+            } elseif ($status === 'Terverifikasi') {
+                Activity::notify(['hrd_payroll'], 'Data '.$row->type.' terverifikasi #'.$id, '/requests');
+            }
+        });
+
+        return back()->with('success', 'Keputusan pengajuan berhasil disimpan.');
+    }
+
+    /** Mencatat hari pengajuan final ke absensi sesuai kategori HRD. */
+    private function record(object $row, PayrollService $service): void
+    {
+        $status = Approval::CATEGORIES[$row->category ?? ''] ?? $row->type;
+        $note = 'Pengajuan terverifikasi #'.$row->id.($row->category ? ' · '.$row->category : '');
+        for ($day = Carbon::parse($row->start_date); $day->lte(Carbon::parse($row->end_date)); $day->addDay()) {
+            if (! $service->workingDay($day, $service->policy($day->format('Y-m')))) {
+                continue;
+            }
+            $a = DB::table('attendances')->where('employee_id', $row->employee_id)->where('date', $day->toDateString())->first();
+            abort_if($a && $a->status === 'Hadir', 422, 'Terdapat absensi hadir pada tanggal pengajuan. Koreksi absensi sebelum menyetujui.');
+            DB::table('attendances')->updateOrInsert(['employee_id' => $row->employee_id, 'date' => $day->toDateString()], ['status' => $status, 'clock_in' => null, 'clock_out' => null, 'late_minutes' => 0, 'notes' => $note, 'created_at' => now(), 'updated_at' => now()]);
+        }
+    }
+
+    public function cancel(int $id, PayrollService $service)
+    {
+        DB::transaction(function () use ($id, $service) {
+            $row = DB::table('leave_requests')->where('id', $id)->where('employee_id', auth()->user()->employee_id)->lockForUpdate()->first();
+            abort_unless($row, 404);
+            abort_unless(in_array($row->status, ['Menunggu atasan', 'Menunggu verifikasi HRD', 'Menunggu persetujuan manajemen']), 422);
+            $this->lockMonths((array) $row, $service);
+            DB::table('leave_requests')->where('id', $id)->update(['status' => 'Dibatalkan', 'updated_at' => now()]);
+            Activity::log('Membatalkan', 'Pengajuan', $id);
+        });
+
+        return back()->with('success','Pengajuan dibatalkan.');
+    }
+
+    public function file(int $id)
+    {
+        $row = $this->scope()->where('leave_requests.id',$id)->first();
+        abort_unless($row && $row->attachment && Storage::disk('local')->exists($row->attachment),404);
+        Activity::log('Mengunduh lampiran','Pengajuan',$id);
+
+        return Storage::disk('local')->download($row->attachment);
+    }
+}

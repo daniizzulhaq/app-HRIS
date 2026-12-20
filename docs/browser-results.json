@@ -1,0 +1,16 @@
+{
+  "status": "PASS",
+  "checks": [
+    "Employee has exactly three main menus",
+    "403 for /payroll",
+    "403 for /data/documents",
+    "403 for /data/legal",
+    "Employee attendance fits mobile viewport",
+    "Legal can access recruitment",
+    "Legal has legality management input",
+    "403 for /data/vacancies",
+    "Payroll has no leave review buttons",
+    "Payroll shows automatic monthly recap",
+    "Owner can read payroll periods"
+  ]
+}

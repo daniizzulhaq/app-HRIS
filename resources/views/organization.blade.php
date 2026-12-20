@@ -1,0 +1,5 @@
+@extends('layouts.app')
+@section('title','Struktur organisasi')
+@section('content')
+<div class="page-heading"><div><div class="eyebrow">TEAMS & STRUCTURE</div><h1>Tim yang saling terhubung.</h1><p>Departemen, jabatan, dan hubungan pelaporan perusahaan.</p></div>@if(\App\Support\Access::can('organization',true))<a class="button primary" href="/data/departments"><x-icon name="building" /> Kelola organisasi</a>@endif</div><div class="organization-grid">@foreach($departments as $d)@php($team=$employees->where('department_id',$d->id))<section class="panel"><div class="panel-heading"><h2><x-icon name="building" /> {{ $d->name }}</h2><span class="count-pill">{{ $team->count() }}</span></div><div class="organization-team">@forelse($team as $e)<div class="person-cell"><span class="avatar {{ ['purple','green','blue','amber'][$e->id%4] }}">{{ mb_substr($e->name,0,1) }}</span><div><strong>{{ $e->name }}</strong><small>{{ $e->position->name }}</small><small>Atasan: {{ $e->manager?->name??'—' }}</small></div></div>@empty<p class="muted">Tidak ada karyawan dalam lingkup akses Anda.</p>@endforelse</div></section>@endforeach</div>
+@endsection

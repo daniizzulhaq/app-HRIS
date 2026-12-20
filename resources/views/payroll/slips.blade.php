@@ -1,0 +1,5 @@
+@extends('layouts.app')
+@section('title','Slip gaji saya')
+@section('content')
+<div class="page-heading"><div><div class="eyebrow">MY PAYSLIPS</div><h1>Slip gaji saya</h1><p>Rincian penghasilan yang telah diterbitkan perusahaan.</p></div><span class="stat-icon purple"><x-icon name="wallet" /></span></div><div class="slips-grid">@forelse($items as $item)<article class="panel slip-card"><span class="stat-icon purple"><x-icon name="file" /></span><x-badge value="Dibayar" /><h2>{{ \Carbon\Carbon::parse($item->period->month.'-01')->translatedFormat('F Y') }}</h2><p>Gaji bersih diterima</p><strong>Rp {{ number_format($item->net,0,',','.') }}</strong><small>Diterbitkan {{ $item->period->published_at->translatedFormat('d M Y') }}</small><a class="button wide" href="/slips/{{ $item->id }}"><x-icon name="download" /> Unduh slip PDF</a></article>@empty<section class="panel full-width"><x-empty message="Slip akan tersedia setelah pembayaran dicatat dan slip diterbitkan." /></section>@endforelse</div><div class="pagination-wrap">{{ $items->links() }}</div>
+@endsection

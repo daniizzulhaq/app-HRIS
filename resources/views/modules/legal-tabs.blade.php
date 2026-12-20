@@ -1,0 +1,1 @@
+<div class="tabs legal-tabs"><a href="/data/legal" class="{{ $module==='legal'?'active':'' }}">Arsip laporan legal</a><a href="/data/warnings" class="{{ $module==='warnings'?'active':'' }}">Surat teguran & SP</a>@if(\App\Support\Access::can('compliance'))<a href="/data/compliance" class="{{ $module==='compliance'?'active':'' }}">Administrasi pemerintah</a>@endif</div>

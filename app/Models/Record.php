@@ -1,0 +1,15 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Record extends Model
+{
+    protected $guarded = ['id'];
+
+    public static function at(string $table): self
+    {
+        return (new static)->setTable($table);
+    }
+}
