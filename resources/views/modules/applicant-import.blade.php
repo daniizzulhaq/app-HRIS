@@ -2,7 +2,7 @@
 @section('title','Import kandidat')
 @section('content')
 <div class="page-heading"><div><div class="eyebrow">REKRUTMEN</div><h1>Import kandidat</h1><p>Tambahkan data kandidat langsung dari spreadsheet Anda.</p></div><a class="button" href="/data/applicants">Kembali ke kandidat</a></div>
-<div class="tabs"><a href="/data/vacancies">Lowongan pekerjaan</a><a class="active" href="/data/applicants">Kandidat & interview</a></div>
+@include('modules.recruitment-tabs',['active'=>'applicants'])
 <section class="panel applicant-import-upload">
     <div><h2>Unggah spreadsheet</h2><p class="muted">Excel (.xlsx, .xls) atau CSV, maksimal 5 MB dan 2.000 kandidat. Bagian dicatat sesuai file; lowongan dan email tidak wajib diisi.</p><a class="text-link" href="{{ route('applicants.template') }}">Unduh template beserta daftar platform</a></div>
     <form method="post" action="{{ route('applicants.import') }}" enctype="multipart/form-data">@csrf

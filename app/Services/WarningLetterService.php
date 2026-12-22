@@ -12,7 +12,7 @@ class WarningLetterService
     {
         $letter = Record::at('disciplinary_letters')->newQuery()->lockForUpdate()->findOrFail($letter->id);
         $old = $letter->payroll_adjustment_id ? DB::table('payroll_adjustments')->where('id', $letter->payroll_adjustment_id)->first() : null;
-        $active = $letter->status === 'Diterbitkan' && $letter->type !== 'Surat teguran' && (float)$letter->deduction_amount > 0;
+        $active = $letter->status === 'Diterbitkan' && !str_starts_with((string)$letter->type, 'Surat teguran') && (float)$letter->deduction_amount > 0;
         $data = $active ? [
             'employee_id' => (int)$letter->employee_id, 'month' => $letter->payroll_month, 'type' => 'Potongan',
             'amount' => (float)$letter->deduction_amount, 'notes' => 'Potongan '.$letter->type.' · '.$letter->number,

@@ -40,7 +40,11 @@ try {
     $modules = app(ModuleController::class);
     $year = 2030;
     check(count($schedule->entries($year)) === 29, 'Seven reporting types produce 29 annual agendas');
-    foreach (['Laporan LKPM', 'Laporan SIINas', 'Laporan Limbah B3'] as $type) {
+    foreach (['Q1' => '2030-04-30', 'Q2' => '2030-07-31', 'Q3' => '2030-10-31', 'Q4' => '2031-01-31'] as $slot => $date) {
+        $entry = $schedule->find('Laporan Limbah B3', $year, $slot);
+        check($entry['opens_at'] === null && $entry['deadline'] === $date, 'Laporan Limbah B3 '.$slot.' is due at end of following month');
+    }
+    foreach (['Laporan LKPM', 'Laporan SIINas'] as $type) {
         foreach (['Q1' => ['2030-04-01','2030-04-10'], 'Q2' => ['2030-07-01','2030-07-10'], 'Q3' => ['2030-10-01','2030-10-10'], 'Q4' => ['2031-01-01','2031-01-10']] as $slot=>$dates) {
             $entry = $schedule->find($type, $year, $slot);
             check([$entry['opens_at'], $entry['deadline']] === $dates, $type.' '.$slot.' uses correct window');

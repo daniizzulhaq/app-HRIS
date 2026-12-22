@@ -6,6 +6,7 @@ use App\Models\Employee;
 use App\Services\Activity;
 use App\Services\PayrollService;
 use App\Support\Approval;
+use App\Support\LeaveEntitlement;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -47,6 +48,28 @@ class RequestController extends Controller
         };
     }
 
+    /** Kategori cuti dipilih oleh SPV HRD; Direktur memilihnya bila tidak ada SPV HRD lain yang dapat memverifikasi. */
+    private function needsCategory(object $row, ?string $stage): bool
+    {
+        if (! $stage || $row->type === 'Lembur') {
+            return false;
+        }
+
+        return $stage === 'hrd' || ($stage === 'atasan' && auth()->user()->role === 'spv_hrd') || ($stage === 'manajemen' && empty($row->category));
+    }
+
+    /** Ringkasan hak cuti tahunan seorang karyawan pada satu tahun. */
+    public function balance(Employee $employee, int $year): array
+    {
+        $entitlement = LeaveEntitlement::forYear($employee, $year);
+        $requests = DB::table('leave_requests')->where('employee_id', $employee->id)->whereIn('status', Approval::ACTIVE)->where('start_date', '<=', $year.'-12-31')->where('end_date', '>=', $year.'-01-01')->get()
+            ->map(fn ($r) => (array) $r)->filter(fn ($r) => $this->consumesQuota($r));
+        $used = $requests->filter(fn ($r) => in_array($r['status'], Approval::FINAL, true))->sum(fn ($r) => $this->workingDays($r, $year));
+        $pending = $requests->reject(fn ($r) => in_array($r['status'], Approval::FINAL, true))->sum(fn ($r) => $this->workingDays($r, $year));
+
+        return $entitlement + ['year' => $year, 'used' => $used, 'pending' => $pending, 'left' => $entitlement['days'] - $used - $pending, 'next' => LeaveEntitlement::forYear($employee, $year + 1)];
+    }
+
     public function index(Request $r)
     {
         $q = $this->scope()->join('employees', 'employees.id', '=', 'leave_requests.employee_id');
@@ -56,16 +79,24 @@ class RequestController extends Controller
         $rows = $q->select('leave_requests.*', 'employees.name', 'employees.employee_number', 'employees.leave_quota')->orderByDesc('leave_requests.id')->paginate(12)->withQueryString();
         $rows->getCollection()->transform(function ($row) {
             $row->stage = $this->stage($row);
-            if ($row->stage === 'hrd' && $row->type !== 'Lembur') {
+            $row->needs_category = $this->needsCategory($row, $row->stage);
+            if ($row->needs_category) {
                 $year = (int) substr($row->start_date, 0, 4);
-                $row->quota_left = $row->leave_quota - $this->quotaUsed($row->employee_id, $year, $row->id);
+                $employee = Employee::find($row->employee_id);
+                $row->quota_total = LeaveEntitlement::forYear($employee, $year)['days'];
+                $row->quota_from = LeaveEntitlement::usableFrom($employee, $year);
+                $row->quota_left = $row->quota_total - $this->quotaUsed($row->employee_id, $year, $row->id);
                 $row->request_days = $this->workingDays((array) $row, $year);
             }
 
             return $row;
         });
 
-        return view('requests', ['rows' => $rows, 'reviewers' => DB::table('users')->pluck('name', 'id'), 'leaders' => DB::table('employees')->pluck('name', 'id')]);
+        $own = auth()->user()->employee_id ? Employee::find(auth()->user()->employee_id) : null;
+        $balance = $own ? $this->balance($own, (int) now()->year) : null;
+        $approver = $own ? Approval::approverFor($own) : null;
+
+        return view('requests', ['rows' => $rows, 'balance' => $balance, 'approverName' => $approver ? DB::table('employees')->where('id', $approver)->value('name') : null, 'reviewers' => DB::table('users')->pluck('name', 'id'), 'leaders' => DB::table('employees')->pluck('name', 'id')]);
     }
 
     public function store(Request $r, PayrollService $service)
@@ -75,7 +106,8 @@ class RequestController extends Controller
         $r->validate(['end_date' => 'before_or_equal:'.Carbon::parse($d['start_date'])->addDays(60)->toDateString()]);
         $e = Employee::findOrFail(auth()->user()->employee_id);
         abort_unless($e->status === 'Aktif', 422, 'Hanya karyawan aktif yang dapat mengajukan.');
-        abort_unless(Approval::hasApprover($e), 422, 'Atasan langsung (Leader / Manager) dengan akun aktif belum ditetapkan. Hubungi HRD untuk melengkapi data atasan.');
+        $approver = Approval::approverFor($e);
+        abort_unless($approver, 422, 'Penyetuju sesuai jenjang jabatan (Leader / SPV HRD / Manager / Direktur) dengan akun aktif belum ada. Hubungi HRD untuk melengkapi data atasan.');
         abort_if($d['start_date'] < $e->joined_at->toDateString() || ($e->ended_at && $d['end_date'] > $e->ended_at->toDateString()), 422, 'Pengajuan berada di luar masa kerja.');
         if ($d['type'] === 'Lembur') {
             $r->validate(['hours' => 'required|numeric|gt:0|max:16', 'end_date' => 'same:start_date']);
@@ -85,7 +117,7 @@ class RequestController extends Controller
         $path = null;
         $overQuota = false;
         try {
-            DB::transaction(function () use ($r, $d, $e, $service, &$path, &$overQuota) {
+            DB::transaction(function () use ($r, $d, $e, $approver, $service, &$path, &$overQuota) {
                 Employee::whereKey($e->id)->lockForUpdate()->first();
                 $this->lockMonths($d, $service);
                 $this->checkOverlap($d, $e->id);
@@ -96,9 +128,9 @@ class RequestController extends Controller
                 if ($r->hasFile('attachment')) {
                     $path = $r->file('attachment')->store('requests', 'local');
                 }
-                $id = DB::table('leave_requests')->insertGetId(array_diff_key($d, ['attachment' => 1]) + ['employee_id' => $e->id, 'approver_employee_id' => $e->manager_id, 'management_employee_id' => Approval::management($e->id, $e->manager_id), 'status' => 'Menunggu atasan', 'attachment' => $path, 'created_at' => now(), 'updated_at' => now()]);
+                $id = DB::table('leave_requests')->insertGetId(array_diff_key($d, ['attachment' => 1]) + ['employee_id' => $e->id, 'approver_employee_id' => $approver, 'management_employee_id' => Approval::management($e->id, $approver), 'status' => 'Menunggu atasan', 'attachment' => $path, 'created_at' => now(), 'updated_at' => now()]);
                 Activity::log('Mengajukan '.$d['type'], 'Pengajuan', $id);
-                Activity::notify([], 'Pengajuan '.$d['type'].' dari '.$e->name, '/requests', $e->manager_id);
+                Activity::notify([], 'Pengajuan '.$d['type'].' dari '.$e->name, '/requests', $approver);
             });
         } catch (\Throwable $e) {
             if ($path) {
@@ -106,7 +138,7 @@ class RequestController extends Controller
             }throw $e;
         }
 
-        return back()->with('success', $overQuota ? 'Pengajuan dikirim. Catatan: jumlah hari melebihi sisa kuota cuti, HRD dapat mengkategorikannya sebagai potong gaji.' : 'Pengajuan berhasil dikirim.');
+        return back()->with('success', $overQuota ? 'Pengajuan dikirim. Catatan: jumlah hari melebihi sisa hak cuti tahunan (atau hak cuti belum berlaku), HRD dapat mengkategorikannya sebagai potong gaji.' : 'Pengajuan berhasil dikirim.');
     }
 
     private function lockMonths(array $d, PayrollService $service)
@@ -156,7 +188,13 @@ class RequestController extends Controller
     private function quotaFits(array $d, Employee $employee, ?int $except = null): bool
     {
         foreach (range((int) substr($d['start_date'], 0, 4), (int) substr($d['end_date'], 0, 4)) as $year) {
-            if ($this->quotaUsed($employee->id, $year, $except) + $this->workingDays($d, $year) > $employee->leave_quota) {
+            $entitlement = LeaveEntitlement::forYear($employee, $year);
+            $days = $this->workingDays($d, $year);
+            // Hari cuti sebelum hak cuti berlaku tidak dapat memakai cuti tahunan.
+            if ($days && (! $entitlement['from'] || $d['start_date'] < $entitlement['from']->toDateString())) {
+                return false;
+            }
+            if ($this->quotaUsed($employee->id, $year, $except) + $days > $entitlement['days']) {
                 return false;
             }
         }
@@ -167,7 +205,7 @@ class RequestController extends Controller
     private function checkQuota(array $d, Employee $employee, ?int $except = null)
     {
         if ($this->consumesQuota($d) && ! $this->quotaFits($d, $employee, $except)) {
-            throw ValidationException::withMessages(['category' => 'Sisa kuota cuti tahunan tidak mencukupi. Pilih kategori Potong Gaji atau tolak pengajuan.']);
+            throw ValidationException::withMessages(['category' => 'Sisa hak cuti tahunan tidak mencukupi atau hak cuti belum berlaku pada tanggal tersebut. Pilih kategori Potong Gaji atau tolak pengajuan.']);
         }
     }
 
@@ -187,27 +225,43 @@ class RequestController extends Controller
             $approve = $d['status'] === 'Disetujui';
             $employee = Employee::findOrFail($row->employee_id);
 
-            if ($stage === 'atasan') {
-                $update = ['leader_by' => auth()->id(), 'leader_at' => now(), 'leader_note' => $d['review_note']];
-                $status = $approve ? 'Menunggu verifikasi HRD' : 'Ditolak';
-            } elseif ($stage === 'hrd') {
-                $category = $row->type === 'Lembur' ? null : ($d['category'] ?? null);
-                if ($approve && $row->type !== 'Lembur' && ! $category) {
+            $category = null;
+            if ($this->needsCategory($row, $stage) && $approve) {
+                $category = $d['category'] ?? null;
+                if (! $category) {
                     throw ValidationException::withMessages(['category' => 'Pilih kategori hasil review cuti.']);
                 }
+                $row->category = $category;
+                $this->checkQuota((array) $row, $employee, $id);
+            }
+            $management = $row->management_employee_id ? (int) $row->management_employee_id : null;
+            $afterHrd = $management ? 'Menunggu persetujuan manajemen' : 'Terverifikasi';
+
+            if ($stage === 'atasan') {
+                $update = ['leader_by' => auth()->id(), 'leader_at' => now(), 'leader_note' => $d['review_note']];
+                if (! $approve) {
+                    $status = 'Ditolak';
+                } elseif (auth()->user()->role === 'spv_hrd') {
+                    // SPV HRD sebagai atasan sekaligus memverifikasi dan menentukan kategori.
+                    $update += ['reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'review_note' => $d['review_note'], 'category' => $category];
+                    $status = $afterHrd;
+                } elseif (Approval::hrdAvailable((int) $row->employee_id, (int) $row->approver_employee_id)) {
+                    $status = 'Menunggu verifikasi HRD';
+                } else {
+                    // Pemohon adalah satu-satunya SPV HRD: Direktur menentukan kategori pada persetujuan akhir.
+                    $status = $afterHrd;
+                }
+            } elseif ($stage === 'hrd') {
                 $update = ['reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'review_note' => $d['review_note']];
                 if ($approve) {
-                    $row->category = $category;
-                    $this->checkQuota((array) $row, $employee, $id);
-                    $management = Approval::management($row->employee_id, $row->approver_employee_id);
-                    $update += ['category' => $category, 'management_employee_id' => $management];
-                    $status = $management ? 'Menunggu persetujuan manajemen' : 'Terverifikasi';
-                } else {
-                    $status = 'Ditolak';
+                    $update['category'] = $row->type === 'Lembur' ? null : $category;
                 }
+                $status = $approve ? $afterHrd : 'Ditolak';
             } else {
                 $update = ['management_by' => auth()->id(), 'management_at' => now(), 'management_note' => $d['review_note']];
-                if ($approve) {
+                if ($approve && $category) {
+                    $update['category'] = $category;
+                } elseif ($approve) {
                     $this->checkQuota((array) $row, $employee, $id);
                 }
                 $status = $approve ? 'Terverifikasi' : 'Ditolak';

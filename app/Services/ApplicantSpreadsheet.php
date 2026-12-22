@@ -72,6 +72,7 @@ class ApplicantSpreadsheet
                     }
                 }
             }
+            if (!$sheet && \App\Services\RecruitmentReport::looksLikeReport($workbook)) throw ValidationException::withMessages(['file' => \App\Services\RecruitmentReport::WRONG_IMPORT]);
             if (!$sheet) throw ValidationException::withMessages(['file' => 'Judul kolom belum sesuai. Gunakan 11 kolom pada template kandidat; urutan kolom boleh berbeda.']);
             $rows = [];
             $rules = [];

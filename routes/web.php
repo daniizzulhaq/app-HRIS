@@ -11,6 +11,7 @@ use App\Http\Controllers\PayrollController;
 use App\Http\Controllers\PerformanceController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\RequestController;
+use App\Http\Controllers\RecruitmentReportController;
 use App\Http\Controllers\RecruitmentStructureController;
 use Illuminate\Support\Facades\Route;
 
@@ -59,6 +60,13 @@ Route::middleware('auth')->group(function () {
     Route::post('/recruitment/vacancies/import', [VacancySpreadsheetController::class, 'preview'])->middleware('role:recruitment,write');
     Route::get('/recruitment/vacancies/import/{token}', [VacancySpreadsheetController::class, 'review'])->middleware('role:recruitment,write')->name('vacancies.import.review');
     Route::post('/recruitment/vacancies/import/{token}', [VacancySpreadsheetController::class, 'store'])->middleware('role:recruitment,write')->name('vacancies.import.store');
+    Route::get('/recruitment/reports', [RecruitmentReportController::class, 'index'])->middleware('role:recruitment')->name('recruitment-reports.index');
+    Route::get('/recruitment/reports/export', [RecruitmentReportController::class, 'export'])->middleware('role:recruitment')->name('recruitment-reports.export');
+    Route::get('/recruitment/reports/template', [RecruitmentReportController::class, 'template'])->middleware('role:recruitment')->name('recruitment-reports.template');
+    Route::post('/recruitment/reports/import', [RecruitmentReportController::class, 'preview'])->middleware('role:recruitment,write')->name('recruitment-reports.import');
+    Route::get('/recruitment/reports/import/{token}', [RecruitmentReportController::class, 'review'])->middleware('role:recruitment,write')->name('recruitment-reports.review');
+    Route::post('/recruitment/reports/import/{token}', [RecruitmentReportController::class, 'store'])->middleware('role:recruitment,write')->name('recruitment-reports.store');
+    Route::delete('/recruitment/reports/{id}', [RecruitmentReportController::class, 'destroy'])->middleware('role:recruitment,write')->whereNumber('id')->name('recruitment-reports.destroy');
     Route::get('/recruitment/candidates/export', [ApplicantSpreadsheetController::class, 'export'])->middleware('role:recruitment')->name('applicants.export');
     Route::get('/recruitment/candidates/import', [ApplicantSpreadsheetController::class, 'index'])->middleware('role:recruitment,write')->name('applicants.import');
     Route::post('/recruitment/candidates/import', [ApplicantSpreadsheetController::class, 'preview'])->middleware('role:recruitment,write');

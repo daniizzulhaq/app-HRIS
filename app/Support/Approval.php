@@ -5,8 +5,9 @@ namespace App\Support;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Alur pengajuan berjenjang:
- * Atasan langsung → Verifikasi SPV HRD (kategori) → Manajemen (Direktur) → Tercatat.
+ * Alur pengajuan berjenjang sesuai jenjang jabatan:
+ * Karyawan → Leader, Leader → SPV HRD (supervisor), SPV HRD → Manager, Manager → Direktur;
+ * lalu verifikasi SPV HRD (kategori) → persetujuan Direktur → tercatat.
  */
 class Approval
 {
@@ -32,10 +33,85 @@ class Approval
         return $employeeId ? DB::table('users')->where('employee_id', $employeeId)->value('role') : null;
     }
 
+    /** Jenjang jabatan untuk menentukan penyetuju: pengajuan naik ke jenjang di atas pemohon. */
+    public const RANK = ['employee' => 0, 'hrd_payroll' => 0, 'hrd_legal' => 0, 'leader' => 1, 'spv_hrd' => 2, 'manager' => 3, 'owner' => 4];
+
+    public static function rank(?string $role): int
+    {
+        return self::RANK[$role] ?? 0;
+    }
+
+    /**
+     * Atasan penyetuju tahap pertama sesuai jenjang jabatan:
+     * - Karyawan / staf: atasan terdekat pada rantai "Atasan langsung" (umumnya Leader-nya);
+     * - Leader → SPV HRD, SPV HRD → Manager, Manager → Direktur.
+     * Bila jenjang berikutnya tidak ada, naik ke jenjang di atasnya. Pada rantai atasan diutamakan,
+     * lalu pemegang jenjang di departemen yang sama, lalu siapa pun pemegang jenjang tersebut.
+     */
+    public static function approverFor(object $employee): ?int
+    {
+        $rank = self::rank(self::roleOf((int) $employee->id));
+        $chain = self::chain($employee);
+        if ($rank === 0) {
+            foreach ($chain as $id => $role) {
+                if (in_array($role, self::APPROVER_ROLES, true)) {
+                    return $id;
+                }
+            }
+        }
+        $levels = self::APPROVER_ROLES;
+        usort($levels, fn ($a, $b) => self::rank($a) <=> self::rank($b));
+        foreach ($levels as $role) {
+            if (self::rank($role) <= $rank) {
+                continue;
+            }
+            $inChain = array_search($role, $chain, true);
+            if ($inChain !== false) {
+                return (int) $inChain;
+            }
+            $candidate = DB::table('users')->join('employees', 'employees.id', '=', 'users.employee_id')
+                ->where('users.role', $role)->where('employees.status', 'Aktif')->where('employees.id', '!=', $employee->id)
+                ->orderByRaw('CASE WHEN employees.department_id = ? THEN 0 ELSE 1 END', [$employee->department_id ?? 0])
+                ->orderBy('users.id')->value('employees.id');
+            if ($candidate) {
+                return (int) $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /** Rantai "Atasan langsung" yang aktif, terdekat lebih dulu: [employee_id => role]. */
+    private static function chain(object $employee): array
+    {
+        $chain = [];
+        $seen = [(int) $employee->id];
+        $next = $employee->manager_id ? (int) $employee->manager_id : null;
+        while ($next && ! in_array($next, $seen, true) && count($seen) < 30) {
+            $seen[] = $next;
+            $row = DB::table('employees')->where('id', $next)->first(['status', 'manager_id']);
+            if (! $row) {
+                break;
+            }
+            if ($row->status === 'Aktif') {
+                $chain[$next] = self::roleOf($next);
+            }
+            $next = $row->manager_id ? (int) $row->manager_id : null;
+        }
+
+        return $chain;
+    }
+
     public static function hasApprover(object $employee): bool
     {
-        return $employee->manager_id && (int) $employee->manager_id !== (int) $employee->id
-            && in_array(self::roleOf((int) $employee->manager_id), self::APPROVER_ROLES, true);
+        return self::approverFor($employee) !== null;
+    }
+
+    /** SPV HRD yang dapat memverifikasi: bukan pemohon dan bukan yang sudah menyetujui sebagai atasan. */
+    public static function hrdAvailable(int $employeeId, ?int $approverEmployeeId): bool
+    {
+        return DB::table('users')->where('role', 'spv_hrd')->whereNotNull('employee_id')
+            ->whereNotIn('employee_id', array_filter([$employeeId, $approverEmployeeId]))->exists();
     }
 
     /**

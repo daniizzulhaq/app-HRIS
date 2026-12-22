@@ -1,0 +1,1 @@
+<div class="tabs"><a href="/data/vacancies" class="{{ $active==='vacancies'?'active':'' }}">Lowongan pekerjaan</a><a href="/data/applicants" class="{{ $active==='applicants'?'active':'' }}">Kandidat & interview</a><a href="{{ route('recruitment-reports.index') }}" class="{{ $active==='reports'?'active':'' }}">Laporan recruitment</a></div>

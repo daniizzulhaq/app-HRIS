@@ -76,7 +76,7 @@ try {
     $modules->update(req($data),'warnings',$letter->id);
     check(DB::table('disciplinary_letters')->find($letter->id)->payroll_adjustment_id===null && !DB::table('payroll_adjustments')->where('id',$id)->exists(),'Canceling SP on draft payroll removes active deduction while retaining letter');
     denied(fn()=>$modules->destroy('warnings',$letter->id),'Historical warning cannot be deleted');
-    $teguran=array_replace($data,['number'=>'TEST-TEGURAN-'.uniqid(),'type'=>'Surat teguran','status'=>'Diterbitkan','deduction_amount'=>0,'payroll_month'=>null]);
+    $teguran=array_replace($data,['number'=>'TEST-TEGURAN-'.uniqid(),'type'=>'Surat teguran 2','status'=>'Diterbitkan','deduction_amount'=>0,'payroll_month'=>null]);
     $modules->store(req($teguran),'warnings');
     check(DB::table('disciplinary_letters')->where('number',$teguran['number'])->whereNull('payroll_adjustment_id')->exists(),'Surat teguran is archived without salary deduction');
     denied(fn()=>$modules->store(req(array_replace($teguran,['number'=>'TEST-BAD-'.uniqid(),'deduction_amount'=>100000,'payroll_month'=>'2034-04'])),'warnings'),'Surat teguran cannot carry SP deduction');

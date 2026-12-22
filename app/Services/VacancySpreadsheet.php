@@ -66,6 +66,7 @@ class VacancySpreadsheet
                     }
                 }
             }
+            if (!$sheet && \App\Services\RecruitmentReport::looksLikeReport($workbook)) throw ValidationException::withMessages(['file' => \App\Services\RecruitmentReport::WRONG_IMPORT]);
             if (!$sheet) throw ValidationException::withMessages(['file'=>'Judul kolom belum sesuai. Gunakan template lowongan; NO dan POSISI/JABATAN boleh tidak disertakan.']);
             $rows = [];
             $rules = ['department'=>'required|string|max:255','position'=>'nullable|string|max:255'];

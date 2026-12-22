@@ -2,7 +2,7 @@
 @section('title','Import lowongan')
 @section('content')
 <div class="page-heading"><div><div class="eyebrow">REKRUTMEN</div><h1>Import lowongan</h1><p>Tambahkan lowongan pekerjaan langsung dari spreadsheet Anda.</p></div><a class="button" href="/data/vacancies">Kembali ke lowongan</a></div>
-<div class="tabs"><a class="active" href="/data/vacancies">Lowongan pekerjaan</a><a href="/data/applicants">Kandidat & interview</a></div>
+@include('modules.recruitment-tabs',['active'=>'vacancies'])
 <section class="panel applicant-import-upload">
     <div><h2>Unggah spreadsheet lowongan</h2><p class="muted">Excel (.xlsx, .xls) atau CSV, maksimal 5 MB dan 2.000 lowongan. Departemen dapat diisi dengan nama atau kode. Posisi/jabatan boleh kosong.</p><a class="text-link" href="{{ route('vacancies.template') }}">Unduh template dan daftar departemen/jabatan</a></div>
     <form method="post" action="{{ route('vacancies.import') }}" enctype="multipart/form-data">@csrf

@@ -160,7 +160,7 @@ class ModuleController extends Controller
         if ($module === 'warnings') {
             $amount = (float)$request->input('deduction_amount', 0);
             if ($amount > 0) $rules['payroll_month'][] = 'required';
-            if ($request->input('type') === 'Surat teguran') $rules['deduction_amount'][] = 'max:0';
+            if (str_starts_with((string)$request->input('type'), 'Surat teguran')) $rules['deduction_amount'][] = 'max:0';
             if ($row->status === 'Diterbitkan' && $request->input('status') === 'Draft') {
                 $request->validate(['status' => 'not_in:Draft'], ['status.not_in' => 'Surat yang sudah diterbitkan tidak dapat dikembalikan menjadi draft. Gunakan status Dibatalkan.']);
             }

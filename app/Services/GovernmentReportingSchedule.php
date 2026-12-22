@@ -19,6 +19,9 @@ class GovernmentReportingSchedule
         'Laporan Izin Genset' => 'Per tahun',
     ];
 
+    // Quarterly reports due by the end of the month after the quarter instead of days 1–10.
+    public const END_OF_MONTH_QUARTERLY = ['Laporan Limbah B3'];
+
     public function entries(int $year): array
     {
         if ($year < 2000 || $year > 2100) throw ValidationException::withMessages(['schedule_year' => 'Tahun harus antara 2000 dan 2100.']);
@@ -34,9 +37,10 @@ class GovernmentReportingSchedule
                     $reporting = $start->addMonths($length);
                     $slot = ($length === 3 ? 'Q' : 'S').$index;
                     $label = ($length === 3 ? 'Triwulan '.['I', 'II', 'III', 'IV'][$index - 1] : 'Semester '.['I', 'II'][$index - 1]).' '.$year.' ('.$start->translatedFormat('F').' - '.$end->translatedFormat('F').')';
-                    $deadline = $length === 3 ? $reporting->day(10) : $reporting->endOfMonth();
-                    if ($length === 3) $opens = $reporting->toDateString();
-                    $window = $length === 3 ? '1–10 '.$reporting->locale('id')->translatedFormat('F Y') : 'Akhir '.$reporting->locale('id')->translatedFormat('F Y').' ('.$deadline->day.')';
+                    $endOfMonth = $length === 6 || in_array($type, self::END_OF_MONTH_QUARTERLY, true);
+                    $deadline = $endOfMonth ? $reporting->endOfMonth() : $reporting->day(10);
+                    if (!$endOfMonth) $opens = $reporting->toDateString();
+                    $window = $endOfMonth ? 'Akhir '.$reporting->locale('id')->translatedFormat('F Y').' ('.$deadline->day.')' : '1–10 '.$reporting->locale('id')->translatedFormat('F Y');
                 } elseif ($frequency === 'Per bulan') {
                     $reporting = CarbonImmutable::create($year, $index, 1)->locale('id');
                     $slot = sprintf('%02d', $index);
