@@ -23,7 +23,7 @@ class RequestController extends Controller
             if (in_array($u->role, ['spv_hrd', 'owner'])) {
                 $q->whereRaw('1 = 1');
             } elseif ($u->role === 'hrd_payroll') {
-                $q->whereIn('leave_requests.status', Approval::FINAL)->orWhere('leave_requests.employee_id', $u->employee_id);
+                $q->whereIn('leave_requests.status', [...Approval::FINAL, 'Menunggu verifikasi personalia'])->orWhere('leave_requests.personnel_by', $u->id)->orWhere('leave_requests.employee_id', $u->employee_id);
             } elseif (in_array($u->role, ['leader', 'manager'])) {
                 $q->where('leave_requests.approver_employee_id', $u->employee_id)->orWhere('leave_requests.management_employee_id', $u->employee_id)->orWhere('leave_requests.employee_id', $u->employee_id);
             } else {
@@ -42,20 +42,53 @@ class RequestController extends Controller
 
         return match (true) {
             $row->status === 'Menunggu atasan' && in_array($u->role, Approval::APPROVER_ROLES, true) && (int) $row->approver_employee_id === (int) $u->employee_id => 'atasan',
+            $row->status === 'Menunggu verifikasi personalia' && $u->role === 'hrd_payroll' && (int) $row->leader_by !== (int) $u->id => 'personalia',
             $row->status === 'Menunggu verifikasi HRD' && $u->role === 'spv_hrd' && $row->leader_by && (int) $row->leader_by !== (int) $u->id => 'hrd',
             $row->status === 'Menunggu persetujuan manajemen' && $u->role === 'owner' && (int) $row->leader_by !== (int) $u->id => 'manajemen',
             default => null,
         };
     }
 
-    /** Kategori cuti dipilih oleh SPV HRD; Direktur memilihnya bila tidak ada SPV HRD lain yang dapat memverifikasi. */
+    /** Urutan tahap setelah atasan: SPV HRD → Direktur → HRD Payroll (verifikasi akhir). */
+    private const AFTER_SUPERIOR = ['hrd' => 'Menunggu verifikasi HRD', 'manajemen' => 'Menunggu persetujuan manajemen', 'personalia' => 'Menunggu verifikasi personalia'];
+
+    /** Apakah tahap tersebut dijalankan untuk pengajuan ini (orang yang sama tidak menyetujui dua kali). */
+    private function stepNeeded(object $row, string $step): bool
+    {
+        return match ($step) {
+            'hrd' => Approval::hrdAvailable((int) $row->employee_id, (int) $row->approver_employee_id),
+            'manajemen' => (bool) $row->management_employee_id,
+            'personalia' => Approval::personnelAvailable((int) $row->employee_id, (int) $row->approver_employee_id),
+        };
+    }
+
+    /** Status berikutnya setelah tahap $after selesai disetujui. */
+    private function nextStatus(object $row, string $after): string
+    {
+        $steps = array_keys(self::AFTER_SUPERIOR);
+        $from = $after === 'atasan' ? 0 : array_search($after, $steps, true) + 1;
+        foreach (array_slice($steps, $from) as $step) {
+            if ($this->stepNeeded($row, $step)) {
+                return self::AFTER_SUPERIOR[$step];
+            }
+        }
+
+        return 'Terverifikasi';
+    }
+
+    /**
+     * Kategori cuti dipilih SPV HRD (atau SPV HRD yang menjadi atasan) dan dapat disesuaikan HRD Payroll pada verifikasi
+     * akhir. Bila tidak ada tahap HRD sama sekali, Direktur yang memilihnya.
+     */
     private function needsCategory(object $row, ?string $stage): bool
     {
         if (! $stage || $row->type === 'Lembur') {
             return false;
         }
 
-        return $stage === 'hrd' || ($stage === 'atasan' && auth()->user()->role === 'spv_hrd') || ($stage === 'manajemen' && empty($row->category));
+        return in_array($stage, ['personalia', 'hrd'], true)
+            || ($stage === 'atasan' && auth()->user()->role === 'spv_hrd')
+            || ($stage === 'manajemen' && empty($row->category) && ! $this->stepNeeded($row, 'personalia'));
     }
 
     /** Ringkasan hak cuti tahunan seorang karyawan pada satu tahun. */
@@ -211,7 +244,7 @@ class RequestController extends Controller
 
     public function review(Request $r, int $id, PayrollService $service)
     {
-        abort_unless(in_array(auth()->user()->role, [...Approval::APPROVER_ROLES]), 403);
+        abort_unless(in_array(auth()->user()->role, [...Approval::APPROVER_ROLES, 'hrd_payroll']), 403);
         $d = $r->validate(['status' => 'required|in:Disetujui,Ditolak', 'review_note' => 'required|string|max:2000', 'category' => ['nullable', Rule::in(array_keys(Approval::CATEGORIES))]]);
         DB::transaction(function () use ($id, $d, $service) {
             $row = $this->scope()->where('leave_requests.id', $id)->first();
@@ -234,36 +267,28 @@ class RequestController extends Controller
                 $row->category = $category;
                 $this->checkQuota((array) $row, $employee, $id);
             }
-            $management = $row->management_employee_id ? (int) $row->management_employee_id : null;
-            $afterHrd = $management ? 'Menunggu persetujuan manajemen' : 'Terverifikasi';
+            $categoryUpdate = $approve && $category ? ['category' => $category] : [];
 
             if ($stage === 'atasan') {
                 $update = ['leader_by' => auth()->id(), 'leader_at' => now(), 'leader_note' => $d['review_note']];
-                if (! $approve) {
-                    $status = 'Ditolak';
-                } elseif (auth()->user()->role === 'spv_hrd') {
-                    // SPV HRD sebagai atasan sekaligus memverifikasi dan menentukan kategori.
-                    $update += ['reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'review_note' => $d['review_note'], 'category' => $category];
-                    $status = $afterHrd;
-                } elseif (Approval::hrdAvailable((int) $row->employee_id, (int) $row->approver_employee_id)) {
-                    $status = 'Menunggu verifikasi HRD';
+                if (auth()->user()->role === 'spv_hrd' && $approve) {
+                    // SPV HRD sebagai atasan sekaligus menjadi verifikasi SPV HRD.
+                    $update += ['reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'review_note' => $d['review_note']] + $categoryUpdate;
+                    $status = $this->nextStatus($row, 'hrd');
                 } else {
-                    // Pemohon adalah satu-satunya SPV HRD: Direktur menentukan kategori pada persetujuan akhir.
-                    $status = $afterHrd;
+                    $status = $approve ? $this->nextStatus($row, 'atasan') : 'Ditolak';
                 }
             } elseif ($stage === 'hrd') {
-                $update = ['reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'review_note' => $d['review_note']];
-                if ($approve) {
-                    $update['category'] = $row->type === 'Lembur' ? null : $category;
-                }
-                $status = $approve ? $afterHrd : 'Ditolak';
-            } else {
-                $update = ['management_by' => auth()->id(), 'management_at' => now(), 'management_note' => $d['review_note']];
-                if ($approve && $category) {
-                    $update['category'] = $category;
-                } elseif ($approve) {
+                $update = ['reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'review_note' => $d['review_note']] + $categoryUpdate;
+                $status = $approve ? $this->nextStatus($row, 'hrd') : 'Ditolak';
+            } elseif ($stage === 'manajemen') {
+                $update = ['management_by' => auth()->id(), 'management_at' => now(), 'management_note' => $d['review_note']] + $categoryUpdate;
+                if ($approve && ! $category) {
                     $this->checkQuota((array) $row, $employee, $id);
                 }
+                $status = $approve ? $this->nextStatus($row, 'manajemen') : 'Ditolak';
+            } else {
+                $update = ['personnel_by' => auth()->id(), 'personnel_at' => now(), 'personnel_note' => $d['review_note']] + $categoryUpdate;
                 $status = $approve ? 'Terverifikasi' : 'Ditolak';
             }
 
@@ -273,7 +298,9 @@ class RequestController extends Controller
             }
             Activity::log($status, 'Pengajuan', $id);
             Activity::notify([], 'Pengajuan '.$row->type.': '.$status, '/requests', $row->employee_id);
-            if ($status === 'Menunggu verifikasi HRD') {
+            if ($status === 'Menunggu verifikasi personalia') {
+                Activity::notify(['hrd_payroll'], 'Pemeriksaan personalia '.$row->type.' #'.$id, '/requests');
+            } elseif ($status === 'Menunggu verifikasi HRD') {
                 Activity::notify(['spv_hrd'], 'Verifikasi '.$row->type.' #'.$id, '/requests');
             } elseif ($status === 'Menunggu persetujuan manajemen') {
                 Activity::notify(['owner'], 'Persetujuan manajemen '.$row->type.' #'.$id, '/requests');
@@ -305,7 +332,7 @@ class RequestController extends Controller
         DB::transaction(function () use ($id, $service) {
             $row = DB::table('leave_requests')->where('id', $id)->where('employee_id', auth()->user()->employee_id)->lockForUpdate()->first();
             abort_unless($row, 404);
-            abort_unless(in_array($row->status, ['Menunggu atasan', 'Menunggu verifikasi HRD', 'Menunggu persetujuan manajemen']), 422);
+            abort_unless(in_array($row->status, Approval::CANCELLABLE, true), 422);
             $this->lockMonths((array) $row, $service);
             DB::table('leave_requests')->where('id', $id)->update(['status' => 'Dibatalkan', 'updated_at' => now()]);
             Activity::log('Membatalkan', 'Pengajuan', $id);

@@ -104,6 +104,10 @@ class PayrollService
         if (DB::table('leave_requests')->whereIn('status', Approval::PENDING)->where('start_date', '<=', $end)->where('end_date', '>=', $start)->exists()) {
             $this->fail('Selesaikan seluruh pengajuan yang menunggu pada periode ini.');
         }
+        $waiting = DB::table('attendances')->whereIn('verification', AttendanceVerification::PENDING)->whereBetween('date', [$start->toDateString(), $end->toDateString()])->count();
+        if ($waiting) {
+            $this->fail('Masih ada '.$waiting.' absensi yang menunggu persetujuan Leader / HRD Payroll / SPV HRD pada periode ini.');
+        }
         $policy = $this->policy($period->month);
         foreach ($this->eligible($period->month)->get() as $e) {
             $days = DB::table('attendances')->where('employee_id', $e->id)->whereBetween('date', [$start->toDateString(), $end->toDateString()])->get()->keyBy('date');

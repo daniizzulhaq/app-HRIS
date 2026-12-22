@@ -74,18 +74,24 @@ try {
     denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Cannot bypass leader']), $leave->id, $salary), 'HRD cannot bypass leader stage');
     Auth::login($manager);
     $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Leader approved']), $leave->id, $salary);
-    check(DB::table('leave_requests')->find($leave->id)->status === 'Menunggu verifikasi HRD' && !DB::table('attendances')->where('employee_id', $employee->id)->exists(), 'Leader approval does not create final attendance');
+    check(DB::table('leave_requests')->find($leave->id)->status === 'Menunggu verifikasi HRD' && !DB::table('attendances')->where('employee_id', $employee->id)->exists(), 'Leader approval goes to SPV HRD without final attendance');
+    Auth::login($payroll);
+    denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Too early', 'category' => 'Cuti Tahunan']), $leave->id, $salary), 'HRD Payroll cannot verify before SPV HRD and Direktur');
     Auth::login($spv);
-    denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'No category']), $leave->id, $salary), 'HRD must choose a review category');
-    $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Quota and documents verified', 'category' => 'Cuti Tahunan']), $leave->id, $salary);
+    denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'No category']), $leave->id, $salary), 'SPV HRD must choose a review category');
+    $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Quota and documents checked', 'category' => 'Cuti Tahunan']), $leave->id, $salary);
     $hrdLeave = DB::table('leave_requests')->find($leave->id);
-    check($hrdLeave->status === 'Menunggu persetujuan manajemen' && (int)$hrdLeave->management_employee_id === (int)$owner->employee_id && !DB::table('attendances')->where('employee_id', $employee->id)->exists(), 'HRD verification forwards to Direktur without recording attendance');
+    check($hrdLeave->status === 'Menunggu persetujuan manajemen' && (int)$hrdLeave->management_employee_id === (int)$owner->employee_id && $hrdLeave->category === 'Cuti Tahunan' && !DB::table('attendances')->where('employee_id', $employee->id)->exists(), 'SPV HRD forwards to Direktur with category');
     Auth::login($manager);
     denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Manager is not management']), $leave->id, $salary), 'Manager cannot give management approval');
     Auth::login($owner);
     $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Direktur approved']), $leave->id, $salary);
+    check(DB::table('leave_requests')->find($leave->id)->status === 'Menunggu verifikasi personalia' && !DB::table('attendances')->where('employee_id', $employee->id)->exists(), 'Direktur approval waits for HRD Payroll verification');
+    Auth::login($payroll);
+    denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'No category']), $leave->id, $salary), 'HRD Payroll must confirm the category');
+    $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Verified', 'category' => 'Cuti Tahunan']), $leave->id, $salary);
     $finalLeave = DB::table('leave_requests')->find($leave->id);
-    check($finalLeave->status === 'Terverifikasi' && $finalLeave->leader_by && $finalLeave->reviewed_by && $finalLeave->management_by && $finalLeave->category === 'Cuti Tahunan' && DB::table('attendances')->where('employee_id', $employee->id)->where('status', 'Cuti')->count() === 2, 'Direktur approval records two leave days and all reviewers');
+    check($finalLeave->status === 'Terverifikasi' && $finalLeave->leader_by && $finalLeave->reviewed_by && $finalLeave->management_by && $finalLeave->personnel_by === $payroll->id && $finalLeave->category === 'Cuti Tahunan' && DB::table('attendances')->where('employee_id', $employee->id)->where('status', 'Cuti')->count() === 2, 'HRD Payroll verification records two leave days and all reviewers');
     denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Duplicate']), $leave->id, $salary), 'Repeated approval rejected');
 
     // Leader sebagai atasan langsung: Karyawan → Leader → SPV HRD → Direktur.
@@ -106,12 +112,15 @@ try {
     check((int)$leaderLeave->approver_employee_id === (int)$spv->employee_id, 'Leader leave goes to SPV HRD, not the Manager in the chain');
     Auth::login($spv);
     denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Not eligible yet', 'category' => 'Cuti Tahunan']), $leaderLeave->id, $salary), 'Annual leave blocked before one year of service');
-    $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Approved and verified', 'category' => 'Potong Gaji']), $leaderLeave->id, $salary);
+    $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Approved', 'category' => 'Potong Gaji']), $leaderLeave->id, $salary);
     $leaderLeave = DB::table('leave_requests')->find($leaderLeave->id);
-    check($leaderLeave->status === 'Menunggu persetujuan manajemen' && $leaderLeave->reviewed_by && $leaderLeave->category === 'Potong Gaji', 'SPV HRD as superior also verifies, then Direktur approves');
+    check($leaderLeave->status === 'Menunggu persetujuan manajemen' && $leaderLeave->reviewed_by && $leaderLeave->category === 'Potong Gaji', 'SPV HRD as superior counts once, then Direktur');
     Auth::login($owner);
     $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Direktur ok']), $leaderLeave->id, $salary);
-    check(DB::table('leave_requests')->find($leaderLeave->id)->status === 'Terverifikasi', 'Leader leave finalised by Direktur');
+    check(DB::table('leave_requests')->find($leaderLeave->id)->status === 'Menunggu verifikasi personalia', 'Direktur approval goes to HRD Payroll verification');
+    Auth::login($payroll);
+    $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Verified', 'category' => 'Potong Gaji']), $leaderLeave->id, $salary);
+    check(DB::table('leave_requests')->find($leaderLeave->id)->status === 'Terverifikasi', 'Leader leave finalised by HRD Payroll');
     check($requests->balance(Employee::find($employee->id), 2026)['used'] === 2 && $requests->balance(Employee::find($employee->id), 2026)['left'] === 10, 'Employee balance shows used and remaining days');
     Auth::login($memberUser);
     $requests->store(req(['type' => 'Cuti', 'start_date' => '2026-12-14', 'end_date' => '2026-12-15', 'reason' => 'Over quota leave']), $salary);
@@ -121,12 +130,15 @@ try {
     denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Not the leader']), $unpaid->id, $salary), 'Manager cannot skip the leader stage');
     Auth::login($leaderUser);
     $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Leader ok']), $unpaid->id, $salary);
+    check(DB::table('leave_requests')->find($unpaid->id)->status === 'Menunggu verifikasi HRD', 'Leader approval goes to SPV HRD');
     Auth::login($spv);
     denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Over quota', 'category' => 'Cuti Tahunan']), $unpaid->id, $salary), 'Annual leave category blocked when quota is insufficient');
     $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Unpaid leave', 'category' => 'Potong Gaji']), $unpaid->id, $salary);
     Auth::login($owner);
     $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Direktur ok']), $unpaid->id, $salary);
-    check(DB::table('leave_requests')->find($unpaid->id)->status === 'Terverifikasi' && DB::table('attendances')->where('employee_id', $member->id)->where('status', 'Izin')->where('notes', 'like', '%Potong Gaji%')->count() === 2, 'Potong Gaji leave recorded after Direktur approval');
+    Auth::login($payroll);
+    $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Unpaid leave verified', 'category' => 'Potong Gaji']), $unpaid->id, $salary);
+    check(DB::table('leave_requests')->find($unpaid->id)->status === 'Terverifikasi' && DB::table('attendances')->where('employee_id', $member->id)->where('status', 'Izin')->where('notes', 'like', '%Potong Gaji%')->count() === 2, 'Potong Gaji leave recorded after HRD Payroll verification');
 
     // Leader sakit: SPV HRD (jenjang di atas Leader) menyetujui sekaligus memverifikasi → Direktur.
     Auth::login($leaderUser);
@@ -136,6 +148,7 @@ try {
     Auth::login($manager);
     denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Manager skips']), $leaderLeave->id, $salary), 'Manager cannot approve a leader request');
     Auth::login($spv);
+    denied(fn () => $requests->review(req(['status' => 'Disetujui', 'review_note' => 'No category']), $leaderLeave->id, $salary), 'SPV HRD as superior must choose a category');
     $requests->review(req(['status' => 'Disetujui', 'review_note' => 'Doctor note ok', 'category' => 'Sakit']), $leaderLeave->id, $salary);
     check(DB::table('leave_requests')->find($leaderLeave->id)->status === 'Menunggu persetujuan manajemen', 'Leader leave waits for Direktur');
     Auth::login($owner);

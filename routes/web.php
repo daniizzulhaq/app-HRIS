@@ -31,6 +31,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/attendance', [AttendanceController::class, 'index'])->middleware('role:attendance')->name('attendance');
     Route::post('/attendance/clock', [AttendanceController::class, 'clock'])->middleware('throttle:10,1')->name('attendance.clock');
     Route::post('/attendance', [AttendanceController::class, 'store'])->middleware('role:attendance,write')->name('attendance.store');
+    Route::post('/attendance/review', [AttendanceController::class, 'review'])->middleware('role:attendance')->name('attendance.review');
+    Route::get('/attendance/{id}/photo/{side}', [AttendanceController::class, 'photo'])->middleware('role:attendance')->whereNumber('id')->name('attendance.photo');
     Route::post('/attendance/validate', [AttendanceController::class, 'validateMonth'])->middleware('role:attendance,write')->name('attendance.validate');
     Route::get('/requests', [RequestController::class, 'index'])->name('requests');
     Route::post('/requests', [RequestController::class, 'store'])->name('requests.store');

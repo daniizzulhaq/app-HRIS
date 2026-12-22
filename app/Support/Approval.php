@@ -7,14 +7,17 @@ use Illuminate\Support\Facades\DB;
 /**
  * Alur pengajuan berjenjang sesuai jenjang jabatan:
  * Karyawan → Leader, Leader → SPV HRD (supervisor), SPV HRD → Manager, Manager → Direktur;
- * lalu verifikasi SPV HRD (kategori) → persetujuan Direktur → tercatat.
+ * lalu pemeriksaan HRD Personalia (Staff HRD / Payroll, kategori) → verifikasi SPV HRD → persetujuan Direktur → tercatat.
  */
 class Approval
 {
     /** Role yang boleh menjadi atasan langsung penyetuju tahap pertama. */
     public const APPROVER_ROLES = ['leader', 'manager', 'spv_hrd', 'owner'];
 
-    public const PENDING = ['Menunggu', 'Menunggu atasan', 'Menunggu verifikasi HRD', 'Menunggu persetujuan manajemen'];
+    public const PENDING = ['Menunggu', 'Menunggu atasan', 'Menunggu verifikasi personalia', 'Menunggu verifikasi HRD', 'Menunggu persetujuan manajemen'];
+
+    /** Status yang masih dapat dibatalkan pemohon. */
+    public const CANCELLABLE = ['Menunggu atasan', 'Menunggu verifikasi personalia', 'Menunggu verifikasi HRD', 'Menunggu persetujuan manajemen'];
 
     public const ACTIVE = [...self::PENDING, 'Terverifikasi', 'Disetujui'];
 
@@ -105,6 +108,13 @@ class Approval
     public static function hasApprover(object $employee): bool
     {
         return self::approverFor($employee) !== null;
+    }
+
+    /** HRD Personalia (Staff HRD / Payroll) yang dapat memeriksa: bukan pemohon dan bukan atasan penyetuju. */
+    public static function personnelAvailable(int $employeeId, ?int $approverEmployeeId): bool
+    {
+        return DB::table('users')->where('role', 'hrd_payroll')->whereNotNull('employee_id')
+            ->whereNotIn('employee_id', array_filter([$employeeId, $approverEmployeeId]))->exists();
     }
 
     /** SPV HRD yang dapat memverifikasi: bukan pemohon dan bukan yang sudah menyetujui sebagai atasan. */

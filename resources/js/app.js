@@ -3,6 +3,7 @@ import './recruitment.js';
 import './applicants.js';
 import './government-reporting.js';
 import './warning-letters.js';
+import './attendance-camera.js';
 
 const qs = (s, root = document) => root.querySelector(s);
 const qsa = (s, root = document) => [...root.querySelectorAll(s)];
