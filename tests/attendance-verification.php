@@ -104,7 +104,13 @@ try {
     $controller->review(req(['ids' => [$own->id], 'decision' => 'approve']), $service);
     Auth::login($payroll);
     $controller->review(req(['ids' => [$own->id], 'decision' => 'approve']), $service);
-    check(DB::table('attendances')->find($own->id)->verification === AV::VERIFIED, 'After HRD Payroll it is verified without a second SPV step');
+    $otherSpv = User::where('role', 'spv_hrd')->whereNotNull('employee_id')->where('employee_id', '!=', $spv->employee_id)->where('employee_id', '!=', $leader->id)->first();
+    if ($otherSpv) {
+        check(DB::table('attendances')->find($own->id)->verification === AV::SPV, 'When another SPV exists, that SPV verifies after Payroll');
+        Auth::login($otherSpv);
+        $controller->review(req(['ids' => [$own->id], 'decision' => 'approve']), $service);
+    }
+    check(DB::table('attendances')->find($own->id)->verification === AV::VERIFIED, 'SPV who approved as superior does not verify twice');
 
     // Rejection: counted as absent.
     Auth::login($staffUser);

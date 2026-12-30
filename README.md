@@ -4,7 +4,7 @@ Aplikasi Laravel 12, Blade, Tailwind CSS, Chart.js dan database MySQL. Role meng
 
 ## Menjalankan di workspace ini
 
-Dependensi, aset build, database dan data contoh sudah tersedia. Jalankan dari PowerShell:
+Dependensi, aset build, database dan enam akun pengujian sudah tersedia. Jalankan dari PowerShell:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
@@ -34,28 +34,31 @@ Untuk memeriksa aplikasi, aset HTTPS dan cookie tanpa membuka tunnel publik:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start-public.ps1 -CheckOnly
 ```
 
-## Akun contoh
+## Enam akun pengujian
 
-Password seluruh akun contoh: **`PeopleOS!2026`**. Password dapat diganti pada menu Profil Saya.
+`php artisan migrate:fresh --seed --force` menghapus isi database lalu menyiapkan hanya enam akun berikut beserta enam data karyawan, tiga departemen, enam jabatan, satu shift uji dan identitas dasar perusahaan.
 
-| Role | Email |
-| --- | --- |
-| Staff HRD / Payroll | hrd.payroll@peopleos.test |
-| Staff HRD / Legal | hrd.legal@peopleos.test |
-| SPV HRD | spv.hrd@peopleos.test |
-| Manager | manager@peopleos.test |
-| Owner / Direktur | owner@peopleos.test |
-| Karyawan | karyawan@peopleos.test |
-| Leader | leader@peopleos.test |
+| Nama | Role | Email |
+| --- | --- | --- |
+| Suyanto | Direktur | suyanto@ibl.test |
+| Mia Sumiati | SPV HRD | mia.sumiati@ibl.test |
+| Trisna Evaluvi Purba | Staff HRD / Payroll | trisna.purba@ibl.test |
+| Annisa Nurul Aulia | Staff HRD / Legal | annisa.aulia@ibl.test |
+| Leader Testing | Leader | leader@ibl.test |
+| Karyawan Testing | Karyawan | karyawan@ibl.test |
 
-Seeder berisi 32 karyawan contoh, 6 departemen, jadwal reguler, rekap kehadiran, kontrak, dokumen contoh, pengajuan, kandidat dan penilaian. Seeder tidak menimpa data karyawan yang sudah ada. Identitas, rekening, perusahaan, dokumen dan nilai konfigurasi contoh bukan data operasional perusahaan.
+Password awal unik dibuat otomatis dalam file privat `storage/app/private/testing-accounts/passwords.json`. Untuk menggunakan password lokal yang sama di hosting, salin file tersebut ke lokasi privat yang sama sebelum menjalankan seeder. Tanpa salinan itu, hosting menghasilkan password baru; baca file privat hosting untuk login. Password dapat diganti melalui Profil saya.
+
+Struktur atasan: Karyawan Testing → Leader Testing → Mia → Suyanto. Trisna dan Annisa berada di bawah Mia. Akun Manager dan seluruh akun/data demo lama tidak dibuat lagi. Absensi, pengajuan, payroll, gaji, kontrak, dokumen, rekrutmen, kebijakan payroll dan penilaian mulai kosong. Shift uji 08.00–17.00, toleransi 10 menit dan tanggal masuk uji 1 Desember 2026 perlu disesuaikan sebelum operasional. Kontak perusahaan belum diisi, direktur Suyanto. Lokasi kantor tidak direka; SPV mengisi titik dan radius melalui Lokasi absensi sebelum mencoba selfie/GPS.
+
+`php artisan db:seed --force` hanya memastikan enam akun tersedia dan tidak menghapus data yang telah diisi. Reset dilakukan secara eksplisit melalui `migrate:fresh --seed`. Cadangan sebelum pembersihan database lokal disimpan privat di `storage/app/private/backups`.
 
 ## Alur penggunaan
 
 1. Staff HRD/Payroll mengelola karyawan, keluarga, riwayat jabatan, organisasi, dokumen, kontrak, dan surat. SPV menghubungkan akun ke karyawan melalui Akun & Hak Akses. Atasan langsung harus mempunyai akun Manager.
 2. Akun Karyawan mempunyai tepat tiga menu utama: Pengajuan cuti, Informasi absensi, dan Penilaian kinerja / KPI. Cuti diajukan kepada atasan yang ditetapkan, lalu diverifikasi SPV HRD. Payroll menerima pengajuan final; tidak dapat menyetujui atau memverifikasi cuti. Pengajuan sendiri harus diputus pengguna lain.
 3. Staff HRD/Payroll melengkapi rekap; SPV HRD memvalidasi rekap bulanan. Halaman periode payroll otomatis menampilkan rekap setiap karyawan dan data yang belum lengkap. Validasi hanya sesudah bulan berakhir, seluruh pengajuan diproses, dan catatan hari kerja lengkap. Alpa dicatat eksplisit; koreksi Cuti/Izin/Sakit memerlukan pengajuan final yang sesuai.
-4. Staff HRD/Legal atau SPV memeriksa Kebijakan Payroll: wilayah, periode, standar upah, plafon BPJS, tarif, kalender libur dan tabel pajak. Kebijakan contoh **belum diverifikasi**, sehingga perhitungan sengaja diblokir sampai konfigurasi diverifikasi.
+4. Staff HRD/Legal atau SPV mengisi Kebijakan Payroll: wilayah, periode, standar upah, plafon BPJS, tarif, kalender libur dan tabel pajak. Setelah reset, kebijakan mulai kosong; perhitungan memerlukan kebijakan sesuai periode yang telah diverifikasi.
 5. Payroll menghitung gaji dari rekap tervalidasi. SPV meninjau rincian lalu mengirim permintaan persetujuan kepada Owner.
 6. Owner menyetujui dan mengunci payroll atau mengembalikannya beserta catatan revisi.
 7. Payroll mencatat referensi pembayaran lalu menerbitkan slip. Payroll mengunduh PDF untuk didistribusikan melalui mekanisme perusahaan; akun Karyawan tetap menggunakan tiga menu utama.
@@ -117,6 +120,18 @@ Untuk lingkungan operasional gunakan kredensial database tersendiri, HTTPS, `APP
 
 ## Upload ke hosting melalui GitHub
 
+Untuk reset hosting sesuai permintaan pengujian enam akun, upload kode terbaru termasuk kedua file `database/seeders/DatabaseSeeder.php` dan `AttendanceTestingSeeder.php`, serta `app/Support/Access.php`. Pastikan `.env` menunjuk database aplikasi yang hendak dikosongkan. Setelah menyimpan cadangan database hosting dan menyalin file password privat bila ingin menyamakan login lokal, jalankan:
+
+```bash
+php artisan config:clear
+php artisan migrate:fresh --seed --force
+php artisan optimize:clear
+php artisan config:cache
+php artisan view:cache
+```
+
+Perintah `migrate:fresh` menghapus seluruh tabel pada database yang dipilih. Hasil seeding hanya enam akun pengujian dan master dasarnya, tanpa data transaksi contoh. Tidak perlu mengimpor SQL paket empat akun sebelumnya. Paket terbaru `storage/app/private/testing-accounts/hris-fresh-6-akun-hosting.zip` berisi kode seeder, perbaikan akses Legal, password privat dan petunjuk; simpan privat dan jangan upload ke `public`/`public_html` atau GitHub. Akun Legal dapat membuka absensi miliknya sendiri. `php tests/fresh-seed.php` memeriksa isi database setelah fresh seed; `php tests/testing-accounts.php` memeriksa pengulangan seeder dan lingkup akses Legal dalam transaksi yang di-rollback.
+
 Folder `public/build` ikut disimpan di GitHub sehingga hosting tidak perlu menjalankan Node.js. Setiap mengubah CSS/JavaScript, jalankan `npm run build` di komputer lalu commit hasil build bersama perubahan sumbernya. `.env` dan semua varian rahasianya tetap diabaikan Git; hanya `.env.example` dan `.env.production.example` yang dibagikan.
 
 1. Upload/push proyek ke GitHub, lalu clone atau unduh ke hosting. Folder `vendor` tidak ikut Git; jalankan `composer install --no-dev --optimize-autoloader` di hosting atau siapkan folder tersebut sebelum upload manual.
@@ -132,7 +147,7 @@ php artisan config:cache
 php artisan view:cache
 ```
 
-Seeder pada proyek ini membuat akun dan data contoh. Untuk instalasi demo yang memang memerlukan data contoh, jalankan `php artisan db:seed --force` secara terpisah dan ganti password akun sebelum dipakai. Jika mengimpor database operasional, cukup jalankan migrasi tanpa seeder.
+Seeder pada proyek ini membuat enam akun pengujian dan master dasarnya. Pada instalasi pengujian baru, jalankan `php artisan db:seed --force` setelah migrasi, lalu ganti password akun sebelum dipakai operasional. Jika mengimpor database operasional, cukup jalankan migrasi tanpa seeder.
 
 Atur cron hosting setiap menit untuk menjalankan `php /path/proyek/artisan schedule:run`. Build yang diunggah harus mencakup `public/build/manifest.json` dan folder `public/build/assets`; jangan unggah file `public/hot` dari server development.
 
@@ -143,7 +158,7 @@ Atur cron hosting setiap menit untuk menjalankan `php /path/proyek/artisan sched
 - `app/Http/Controllers`: autentikasi, CRUD administrasi, dashboard, absensi, pengajuan, payroll dan laporan.
 - `app/Services/PayrollService.php`: validasi rekap dan formula payroll.
 - `app/Models`: model karyawan, organisasi dan payroll; `Record` menangani tabel administrasi sederhana.
-- `database/migrations` dan `database/seeders`: struktur dan akun/data contoh.
+- `database/migrations` dan `database/seeders`: struktur, enam akun pengujian dan master dasarnya.
 - `resources/views`: Blade responsif dan template PDF.
 
 Revisi diperiksa melalui 62 pemeriksaan integrasi (transaksi di-rollback), 11 pemeriksaan browser, build aset, dan kompilasi Blade. Pemeriksaan mencakup cuti dua tahap, pembatalan/penolakan, larangan persetujuan oleh Payroll, laporan legalitas PDF/Excel, rumus dan snapshot KPI, penguncian hasil, serta payroll sampai PDF slip. Skrip tersedia pada direktori `tests`.

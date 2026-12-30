@@ -46,8 +46,19 @@ function denied(callable $fn, $name) {
 DB::beginTransaction();
 try {
     $stamp = ['created_at' => now(), 'updated_at' => now()];
+    if (! DB::table('payroll_policies')->exists()) {
+        DB::table('payroll_policies')->insert((require __DIR__.'/fixtures/payroll-policy.php') + [
+            'name' => 'Integration request policy', 'effective_from' => '2026-01-01', 'effective_until' => '2026-12-31', 'verified' => true,
+        ] + $stamp);
+    }
     $payroll = User::where('role', 'hrd_payroll')->firstOrFail();
-    $manager = User::where('role', 'manager')->firstOrFail();
+    // Manager is a test fixture; the clean six-account seed intentionally has none.
+    $manager = User::where('role', 'manager')->first();
+    if (! $manager) {
+        $managerEmployee = Employee::firstOrFail()->replicate();
+        $managerEmployee->fill(['name' => 'Integration Manager', 'employee_number' => 'TEST-MGR-'.uniqid(), 'email' => uniqid().'@integration.test', 'nik' => null, 'joined_at' => '2026-12-01', 'ended_at' => null, 'manager_id' => User::where('role', 'owner')->value('employee_id'), 'status' => 'Aktif'])->save();
+        $manager = User::create(['name' => $managerEmployee->name, 'email' => $managerEmployee->email, 'password' => 'Integration!2026', 'role' => 'manager', 'employee_id' => $managerEmployee->id]);
+    }
     $spv = User::where('role', 'spv_hrd')->firstOrFail();
     $legal = User::where('role', 'hrd_legal')->firstOrFail();
     $owner = User::where('role', 'owner')->firstOrFail();
