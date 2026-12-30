@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Employee;
 use App\Models\Record;
+use App\Models\User;
 use App\Services\Activity;
 use App\Services\GovernmentReportingSchedule;
 use App\Services\PayrollService;
@@ -13,9 +14,11 @@ use App\Support\ApplicantData;
 use App\Support\VacancyData;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class ModuleController extends Controller
@@ -96,6 +99,16 @@ class ModuleController extends Controller
         $m = $this->module($module);
         $row = $this->query($m)->findOrFail($id);
 
+        if ($module === 'employees' && Access::can('employees', true)
+            && (int) session('employee_account.employee_id') === $id
+            && (int) session('employee_account.created_by') === (int) auth()->id()) {
+            $account = session()->pull('employee_account');
+            $account['password'] = Crypt::decryptString($account['password']);
+
+            return response()->view('modules.show', compact('m', 'module', 'row', 'account') + ['lookups' => $this->lookups($m)])
+                ->header('Cache-Control', 'no-store, private');
+        }
+
         return view('modules.show', compact('m', 'module', 'row') + ['lookups' => $this->lookups($m)]);
     }
 
@@ -133,6 +146,9 @@ class ModuleController extends Controller
             if (! $id) {
                 $rules['password'] = ['required', 'string', 'min:12', 'max:100'];
             }
+        }
+        if ($module === 'employees' && ! $id) {
+            $rules['email'][] = Rule::unique('users', 'email');
         }
         if (isset($rules['end_date'])) {
             $rules['end_date'][] = 'after_or_equal:start_date';
@@ -227,8 +243,9 @@ class ModuleController extends Controller
         }
         $newFiles = [];
         $oldFiles = [];
+        $account = null;
         try {
-            DB::transaction(function () use ($m, $module, $request, $id, $row, $data, &$newFiles, &$oldFiles) {
+            DB::transaction(function () use ($m, $module, $request, $id, $row, $data, &$newFiles, &$oldFiles, &$account) {
                 if ($module === 'adjustments') {
                     foreach (array_unique(array_filter([$row->month, $data['month']])) as $month) {
                         app(PayrollService::class)->mutableMonth($month, false);
@@ -267,6 +284,18 @@ class ModuleController extends Controller
                     }
                 }
                 $row->fill($data)->save();
+                if ($module === 'employees' && ! $id) {
+                    $password = Str::password(16);
+                    $user = User::create([
+                        'name' => $row->name,
+                        'email' => $row->email,
+                        'password' => $password,
+                        'role' => 'employee',
+                        'employee_id' => $row->id,
+                    ]);
+                    $account = ['employee_id' => $row->id, 'created_by' => auth()->id(), 'email' => $user->email, 'password' => Crypt::encryptString($password)];
+                    Activity::log('Membuat akun otomatis', 'Akun', $user->id);
+                }
                 if ($module === 'warnings') app(WarningLetterService::class)->sync($row);
                 if ($module === 'employees' && !empty($row->manager_id)) {
                     DB::table('leave_requests')->where('employee_id', $row->id)->where('status', 'Menunggu atasan')->whereNull('approver_employee_id')->update(['approver_employee_id' => $row->manager_id, 'updated_at' => now()]);
@@ -288,7 +317,12 @@ class ModuleController extends Controller
             Storage::disk('local')->delete($path);
         }
 
-        return redirect()->route('modules.show', [$module, $row->id])->with('success', 'Data berhasil disimpan.');
+        $response = redirect()->route('modules.show', [$module, $row->id])->with('success', $account ? 'Data karyawan dan akun login berhasil dibuat.' : 'Data berhasil disimpan.');
+        if ($account) {
+            $response->with('employee_account', $account);
+        }
+
+        return $response;
     }
 
     public function destroy(string $module, int $id)

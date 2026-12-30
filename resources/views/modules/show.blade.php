@@ -1,6 +1,13 @@
 @extends('layouts.app')
 @section('title','Detail '.$m['singular'])
 @section('content')
+@if($module==='employees'&&isset($account))
+<section class="panel form-panel mb-6" aria-label="Akun login karyawan baru">
+<div class="form-intro"><span class="stat-icon purple"><x-icon name="lock" /></span><div><h2>Akun karyawan berhasil dibuat</h2><p>Salin informasi login ini untuk diberikan kepada karyawan. Password awal hanya ditampilkan satu kali.</p></div></div>
+<dl class="detail-grid"><div><dt>Email login</dt><dd>{{ $account['email'] }}</dd></div><div><dt>Password awal</dt><dd><code>{{ $account['password'] }}</code></dd></div><div><dt>Hak akses</dt><dd>Karyawan</dd></div><div><dt>Login</dt><dd><a class="text-link" href="{{ route('login') }}">{{ route('login') }}</a></dd></div></dl>
+<p class="muted mt-4">Minta karyawan mengganti password melalui Profil saya setelah login. SPV HRD dapat mengatur ulang password melalui Akun &amp; hak akses.</p>
+</section>
+@endif
 @if($module==='warnings')<div class="notice"><x-icon name="file" /><div><strong>Arsip surat teguran / SP</strong><p>Status: {{ $row->status }}. @if($row->payroll_adjustment_id)Potongan Rp {{ number_format((float)$row->deduction_amount,0,',','.') }} tercatat pada payroll {{ $row->payroll_month }}.@else Belum ada potongan payroll aktif dari surat ini.@endif</p><a class="button small" href="{{ route('warnings.pdf',$row->id) }}">Unduh surat PDF</a></div></div>@endif
 <div class="page-heading"><div><div class="eyebrow">{{ strtoupper($m['title']) }}</div><h1>{{ $row->name??$row->title??$row->number??'Detail '.$m['singular'] }}</h1><p>{{ $m['description'] }}</p></div><div class="heading-actions"><a class="button" href="/data/{{ $module }}">Kembali</a>@if($module==='letters')<a class="button" href="/letters/{{ $row->id }}/pdf"><x-icon name="download" /> Unduh PDF</a>@endif @if(\App\Support\Access::can($m['area'],true))<a class="button primary" href="/data/{{ $module }}/{{ $row->id }}/edit"><x-icon name="edit" /> Edit data</a>@endif</div></div>
 @if($module==='employees')<div class="employee-summary"><span class="avatar large purple">{{ collect(explode(' ',$row->name))->take(2)->map(fn($n)=>mb_substr($n,0,1))->join('') }}</span><div><h2>{{ $row->name }}</h2><p>{{ $lookups['position_id'][$row->position_id]??'' }} · {{ $lookups['department_id'][$row->department_id]??'' }}</p></div><x-badge :value="$row->status" /></div>@endif

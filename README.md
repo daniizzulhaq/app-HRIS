@@ -55,7 +55,7 @@ Struktur atasan: Karyawan Testing → Leader Testing → Mia → Suyanto. Trisna
 
 ## Alur penggunaan
 
-1. Staff HRD/Payroll mengelola karyawan, keluarga, riwayat jabatan, organisasi, dokumen, kontrak, dan surat. SPV menghubungkan akun ke karyawan melalui Akun & Hak Akses. Atasan langsung harus mempunyai akun Manager.
+1. Staff HRD/Payroll mengelola karyawan, keluarga, riwayat jabatan, organisasi, dokumen, kontrak, dan surat. Saat menambah karyawan, akun login otomatis dibuat dan terhubung dengan hak akses Karyawan. Email karyawan menjadi email login; password awal acak ditampilkan satu kali di halaman detail setelah penyimpanan untuk disalin dan diberikan kepada karyawan. Karyawan mengganti password melalui Profil saya. SPV mengatur perubahan role dan reset password melalui Akun & Hak Akses, termasuk penugasan akun Leader atau Manager sebagai atasan. Email yang telah digunakan akun lain ditolak; kegagalan pembuatan akun membatalkan penyimpanan karyawan. Mengedit data karyawan tidak membuat ulang akun atau mengganti password.
 2. Akun Karyawan mempunyai tepat tiga menu utama: Pengajuan cuti, Informasi absensi, dan Penilaian kinerja / KPI. Cuti diajukan kepada atasan yang ditetapkan, lalu diverifikasi SPV HRD. Payroll menerima pengajuan final; tidak dapat menyetujui atau memverifikasi cuti. Pengajuan sendiri harus diputus pengguna lain.
 3. Staff HRD/Payroll melengkapi rekap; SPV HRD memvalidasi rekap bulanan. Halaman periode payroll otomatis menampilkan rekap setiap karyawan dan data yang belum lengkap. Validasi hanya sesudah bulan berakhir, seluruh pengajuan diproses, dan catatan hari kerja lengkap. Alpa dicatat eksplisit; koreksi Cuti/Izin/Sakit memerlukan pengajuan final yang sesuai.
 4. Staff HRD/Legal atau SPV mengisi Kebijakan Payroll: wilayah, periode, standar upah, plafon BPJS, tarif, kalender libur dan tabel pajak. Setelah reset, kebijakan mulai kosong; perhitungan memerlukan kebijakan sesuai periode yang telah diverifikasi.
@@ -77,6 +77,8 @@ Panduan lengkap berisi 14 bab, gambar layar, langkah tiap role, contoh perhitung
 Periode penggajian saat ini tanggal 1 sampai akhir bulan. Rekap otomatis menggunakan data dalam aplikasi; belum ada koneksi fingerprint atau periode potong khusus. Pembuatan master indikator jabatan dan pemetaan nama atasan tetap menjadi tugas operasional HRD. Migrasi mempertahankan persetujuan cuti lama dengan penanda historis. Cadangan sebelum migrasi tersimpan privat pada `storage/app/backups`.
 
 Jalankan `php tests/run.php` untuk pemeriksaan integrasi dalam transaksi yang di-rollback. `node tests/browser-review.mjs` memeriksa role dan tampilan pada server lokal port 8000 serta memperbarui gambar layar. `python .tools/build_manual.py` membangun ulang Word/HTML dari naskah panduan; `node .tools/print_manual.mjs` membuat PDF.
+
+Jalankan `php tests/employee-accounts.php` untuk memeriksa pembuatan akun otomatis, login dengan password hasil pembuatan, tampilan password satu kali, penolakan email duplikat, pembatasan role, dan pembatalan data saat pembuatan akun gagal. Pemeriksaan ini memakai SQLite dalam memori dan tidak mengubah database operasional.
 
 ## Perhitungan dan batas konfigurasi
 
