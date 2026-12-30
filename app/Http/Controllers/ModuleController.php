@@ -18,7 +18,6 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 class ModuleController extends Controller
@@ -285,7 +284,7 @@ class ModuleController extends Controller
                 }
                 $row->fill($data)->save();
                 if ($module === 'employees' && ! $id) {
-                    $password = Str::password(16);
+                    $password = 'password';
                     $user = User::create([
                         'name' => $row->name,
                         'email' => $row->email,

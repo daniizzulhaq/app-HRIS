@@ -3,7 +3,7 @@
 @section('content')
 @if($module==='employees'&&isset($account))
 <section class="panel form-panel mb-6" aria-label="Akun login karyawan baru">
-<div class="form-intro"><span class="stat-icon purple"><x-icon name="lock" /></span><div><h2>Akun karyawan berhasil dibuat</h2><p>Salin informasi login ini untuk diberikan kepada karyawan. Password awal hanya ditampilkan satu kali.</p></div></div>
+<div class="form-intro"><span class="stat-icon purple"><x-icon name="lock" /></span><div><h2>Akun karyawan berhasil dibuat</h2><p>Berikan email login dan password awal berikut kepada karyawan. Karyawan dapat mengganti password sendiri melalui Profil saya → Keamanan akun.</p></div></div>
 <dl class="detail-grid"><div><dt>Email login</dt><dd>{{ $account['email'] }}</dd></div><div><dt>Password awal</dt><dd><code>{{ $account['password'] }}</code></dd></div><div><dt>Hak akses</dt><dd>Karyawan</dd></div><div><dt>Login</dt><dd><a class="text-link" href="{{ route('login') }}">{{ route('login') }}</a></dd></div></dl>
 <p class="muted mt-4">Minta karyawan mengganti password melalui Profil saya setelah login. SPV HRD dapat mengatur ulang password melalui Akun &amp; hak akses.</p>
 </section>

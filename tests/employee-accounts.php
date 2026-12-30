@@ -5,6 +5,8 @@ require __DIR__.'/../vendor/autoload.php';
 $app = require __DIR__.'/../bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\ModuleController;
 use App\Models\Employee;
 use App\Models\User;
@@ -40,6 +42,7 @@ function req(array $data = [], string $method = 'POST'): Request
 {
     $request = Request::create('/data/employees', $method, $data);
     $request->setLaravelSession(app('session')->driver());
+    $request->setUserResolver(fn () => Auth::user());
     app()->instance('request', $request);
     return $request;
 }
@@ -80,21 +83,37 @@ $account = session('employee_account');
 $password = Crypt::decryptString($account['password']);
 check($response->getTargetUrl() === route('modules.show', ['employees', $employee->id]), 'Successful save redirects to employee details');
 check($user->name === $data['name'] && $user->email === $data['email'] && $user->role === 'employee', 'Employee receives a linked account with fixed Karyawan role');
-check(strlen($password) >= 12 && Hash::check($password, $user->password) && ! Hash::check('Attacker!2026', $user->password), 'Unique generated password is hashed and ignores submitted password');
-check($account['password'] !== $password && ! str_contains(json_encode(session()->all()), $password), 'Initial password is encrypted in the temporary session');
-check(Auth::attempt(['email' => $data['email'], 'password' => $password]), 'Generated credentials can log in');
+check($password === 'password' && $user->password !== $password && Hash::check($password, $user->password) && ! Hash::check('Attacker!2026', $user->password), 'Automatic account uses hashed default password and ignores submitted password');
+check($account['password'] !== $password, 'Initial password is encrypted in the temporary session');
+check(Auth::attempt(['email' => $data['email'], 'password' => 'password']), 'New employee can log in with the default password');
 Auth::login($payroll);
 check(DB::table('audit_logs')->where('action', 'Membuat akun otomatis')->where('record_id', $user->id)->exists()
     && ! str_contains(DB::table('audit_logs')->get()->toJson(), $password), 'Automatic account creation is audited without the password');
 
 $owner = User::create(['name' => 'Owner', 'email' => 'owner@example.test', 'password' => 'Integration!2026', 'role' => 'owner']);
 Auth::login($owner);
-check(! str_contains(html($modules->show('employees', $employee->id)), e($password)), 'Other roles viewing the employee cannot see initial credentials');
+check(! str_contains(html($modules->show('employees', $employee->id)), 'Akun karyawan berhasil dibuat'), 'Other roles viewing the employee cannot see the initial credentials panel');
 Auth::login($payroll);
 $detail = $modules->show('employees', $employee->id);
-check(str_contains(html($detail), e($password)) && str_contains(html($detail), 'new@example.test'), 'Creator sees the initial login details after saving');
+check(str_contains(html($detail), '<code>password</code>') && str_contains(html($detail), 'new@example.test'), 'Creator sees the initial login details after saving');
 check(str_contains($detail->headers->get('Cache-Control'), 'no-store'), 'Credential response disables browser caching');
-check(! session()->has('employee_account') && ! str_contains(html($modules->show('employees', $employee->id)), e($password)), 'Initial password is consumed once and absent on refresh');
+check(! session()->has('employee_account') && ! str_contains(html($modules->show('employees', $employee->id)), 'Akun karyawan berhasil dibuat'), 'Initial credentials panel is consumed once and absent on refresh');
+
+Auth::login($user);
+$auth = app(AuthController::class);
+check(str_contains(app(DashboardController::class)->profile()->render(), 'name="current_password"'), 'Employee profile provides the self-service password form');
+$newPassword = 'KaryawanBaru!2026';
+$passwordData = ['current_password' => 'password', 'password' => $newPassword, 'password_confirmation' => $newPassword];
+invalid(fn () => $auth->password(req(array_replace($passwordData, ['current_password' => 'wrong']), 'PUT')), 'current_password');
+invalid(fn () => $auth->password(req(array_replace($passwordData, ['password_confirmation' => 'different']), 'PUT')), 'password');
+invalid(fn () => $auth->password(req(array_replace($passwordData, ['password' => 'short', 'password_confirmation' => 'short']), 'PUT')), 'password');
+check(Hash::check('password', $user->fresh()->password), 'Rejected password changes preserve the current password');
+$auth->password(req($passwordData, 'PUT'));
+check(Auth::validate(['email' => $data['email'], 'password' => $newPassword])
+    && ! Auth::validate(['email' => $data['email'], 'password' => 'password']), 'Employee can change their own password and the default no longer logs in');
+check(Hash::check('Integration!2026', $payroll->fresh()->password) && Hash::check('Integration!2026', $owner->fresh()->password), 'Self-service change preserves other account passwords');
+Auth::login($payroll);
+$user->refresh();
 
 $count = User::count();
 $hash = $user->password;
@@ -122,8 +141,10 @@ check(Employee::count() === $employeeCount && User::count() === $count && DB::ta
 
 $modules->store(req(array_replace($data, ['employee_number' => 'TEST-004', 'email' => 'second@example.test'])), 'employees');
 $second = session('employee_account');
-check(Crypt::decryptString($second['password']) !== $password, 'Each new employee gets a different generated password');
-check(! str_contains(html($modules->show('employees', $employee->id)), e(Crypt::decryptString($second['password']))), 'Credentials are displayed only on the matching employee details');
+check(Crypt::decryptString($second['password']) === 'password'
+    && Hash::check('password', User::where('email', 'second@example.test')->firstOrFail()->password)
+    && Hash::check($newPassword, $user->fresh()->password), 'Next employee receives the default without resetting an existing password');
+check(! str_contains(html($modules->show('employees', $employee->id)), 'Akun karyawan berhasil dibuat'), 'Credentials are displayed only on the matching employee details');
 
 Auth::login($user);
 try {
