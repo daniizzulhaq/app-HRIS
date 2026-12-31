@@ -13,9 +13,21 @@ use App\Services\PayrollService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+
+// Seluruh data uji memakai database SQLite terpisah dalam memori.
+config([
+    'database.default' => 'attendance_test',
+    'database.connections.attendance_test' => array_replace(config('database.connections.sqlite'), ['database' => ':memory:', 'url' => null]),
+    'session.driver' => 'array',
+    'hashing.bcrypt.rounds' => 4,
+]);
+if (Artisan::call('migrate', ['--force' => true]) !== 0) {
+    throw new RuntimeException(Artisan::output());
+}
 
 $checks = 0;
 function check(bool $condition, string $message): void {
@@ -44,8 +56,52 @@ try {
 
     check(AV::distance($office['lat'], $office['lng'], $office['lat'] + 0.0009, $office['lng']) === 100, 'Distance of 0.0009° latitude is about 100 m');
 
-    $spv = User::where('role', 'spv_hrd')->firstOrFail();
-    $payroll = User::where('role', 'hrd_payroll')->firstOrFail();
+    $stamp = ['created_at' => now(), 'updated_at' => now()];
+    $department = DB::table('departments')->insertGetId(['name' => 'Test', 'code' => 'TEST'] + $stamp);
+    $position = DB::table('positions')->insertGetId(['name' => 'Test', 'department_id' => $department] + $stamp);
+    $shift = DB::table('shifts')->insertGetId(['name' => 'Regular', 'start_time' => '08:00', 'end_time' => '17:00', 'grace_minutes' => 10] + $stamp);
+    $actor = function (string $role, ?int $managerId = null) use ($department, $position, $shift): User {
+        $id = uniqid();
+        $employee = Employee::create(['name' => 'Absen '.$role, 'employee_number' => 'TEST-'.$id, 'email' => $id.'@absen.test',
+            'department_id' => $department, 'position_id' => $position, 'shift_id' => $shift,
+            'joined_at' => '2030-01-01', 'status' => 'Aktif', 'manager_id' => $managerId]);
+
+        return User::create(['name' => $employee->name, 'email' => $employee->email, 'password' => 'Integration!2026', 'role' => $role, 'employee_id' => $employee->id]);
+    };
+    $director = $actor('owner');
+    $spv = $actor('spv_hrd', $director->employee_id);
+    $payroll = $actor('hrd_payroll', $spv->employee_id);
+    $legal = $actor('hrd_legal', $spv->employee_id);
+    $manager = $actor('manager', $director->employee_id);
+
+    // Jalankan migrasi pada antrean lama, termasuk keputusan yang sudah tercatat.
+    $migration = require __DIR__.'/../database/migrations/2026_12_31_000001_route_staff_attendance_to_spv.php';
+    $migration->down();
+    $legacy = function (User $applicant, string $date, string $verification, ?int $leaderBy = null) use ($stamp, $spv): int {
+        return DB::table('attendances')->insertGetId([
+            'employee_id' => $applicant->employee_id, 'date' => $date, 'status' => 'Hadir',
+            'clock_in' => $date.' 08:00:00', 'clock_out' => $date.' 17:00:00',
+            'verification' => $verification, 'approver_employee_id' => $spv->employee_id,
+            'leader_by' => $leaderBy, 'leader_at' => $leaderBy ? $date.' 18:00:00' : null,
+        ] + $stamp);
+    };
+    $legacyLegal = $legacy($legal, '2031-02-03', AV::LEADER);
+    $legacyPayroll = $legacy($payroll, '2031-02-03', AV::PAYROLL, $spv->id);
+    $legacySpv = $legacy($spv, '2031-02-03', AV::LEADER);
+    $legacyFinal = $legacy($legal, '2031-02-04', AV::VERIFIED, $spv->id);
+    $legacyRejected = $legacy($legal, '2031-02-05', AV::REJECTED);
+    $finalBefore = (array)DB::table('attendances')->find($legacyFinal);
+    $rejectedBefore = (array)DB::table('attendances')->find($legacyRejected);
+    $migration->up();
+    check(DB::table('attendances')->find($legacyLegal)->verification === AV::SPV, 'Migration sends pending Legal attendance directly to SPV');
+    $oldPayroll = DB::table('attendances')->find($legacyPayroll);
+    check($oldPayroll->verification === AV::SPV && !$oldPayroll->approver_employee_id && (int)$oldPayroll->leader_by === (int)$spv->id, 'Migration preserves earlier approvals while rerouting Payroll attendance');
+    Auth::login($spv);
+    check(AV::stage($oldPayroll) === 'spv' && AV::queue()->pluck('attendances.id')->contains($oldPayroll->id), 'Migrated attendance remains actionable for SPV');
+    $oldSpv = DB::table('attendances')->find($legacySpv);
+    check($oldSpv->verification === AV::DIRECTOR && (int)$oldSpv->approver_employee_id === (int)$director->employee_id, 'Migration sends pending SPV attendance to the director');
+    check((array)DB::table('attendances')->find($legacyFinal) === $finalBefore + ['director_by' => null, 'director_at' => null], 'Migration preserves completed attendance');
+    check((array)DB::table('attendances')->find($legacyRejected) === $rejectedBefore + ['director_by' => null, 'director_at' => null], 'Migration preserves rejected attendance');
     $leader = Employee::firstOrFail()->replicate();
     $leader->fill(['name' => 'Absen Leader', 'employee_number' => 'TEST-'.uniqid(), 'email' => uniqid().'@absen.test', 'nik' => null, 'joined_at' => '2030-01-01', 'ended_at' => null, 'manager_id' => $spv->employee_id, 'status' => 'Aktif'])->save();
     $leaderUser = User::create(['name' => $leader->name, 'email' => $leader->email, 'password' => 'Integration!2026', 'role' => 'leader', 'employee_id' => $leader->id]);
@@ -91,7 +147,7 @@ try {
     $row = DB::table('attendances')->find($row->id);
     check($row->verification === AV::VERIFIED && $row->leader_by && $row->payroll_by && $row->spv_by && $row->status === 'Hadir', 'SPV HRD verification completes the attendance');
 
-    // Leader's own attendance: SPV HRD is the superior, so SPV does not verify twice.
+    // Leader's own attendance goes directly to SPV HRD and finishes in one decision.
     Auth::login($leaderUser);
     Carbon::setTestNow(Carbon::parse('2031-03-05 08:00:00'));
     $clock('in', $office['lat'], $office['lng']);
@@ -99,18 +155,83 @@ try {
     $clock('out', $office['lat'], $office['lng']);
     $own = DB::table('attendances')->where('employee_id', $leader->id)->first();
     $photos[] = $own->photo_in; $photos[] = $own->photo_out;
-    check((int)$own->approver_employee_id === (int)$spv->employee_id, 'Leader attendance goes to SPV HRD');
-    Auth::login($spv);
-    $controller->review(req(['ids' => [$own->id], 'decision' => 'approve']), $service);
+    check($own->verification === AV::SPV && !$own->approver_employee_id, 'Leader attendance goes directly to SPV HRD');
     Auth::login($payroll);
+    denied(fn () => $controller->review(req(['ids' => [$own->id], 'decision' => 'approve']), $service), 'Payroll cannot approve leader attendance');
+    Auth::login($spv);
+    check(AV::queue()->pluck('attendances.id')->contains($own->id), 'SPV sees leader attendance in the approval queue');
     $controller->review(req(['ids' => [$own->id], 'decision' => 'approve']), $service);
-    $otherSpv = User::where('role', 'spv_hrd')->whereNotNull('employee_id')->where('employee_id', '!=', $spv->employee_id)->where('employee_id', '!=', $leader->id)->first();
-    if ($otherSpv) {
-        check(DB::table('attendances')->find($own->id)->verification === AV::SPV, 'When another SPV exists, that SPV verifies after Payroll');
-        Auth::login($otherSpv);
-        $controller->review(req(['ids' => [$own->id], 'decision' => 'approve']), $service);
+    $own = DB::table('attendances')->find($own->id);
+    check($own->verification === AV::VERIFIED && (int)$own->spv_by === (int)$spv->id && !$own->leader_by && !$own->payroll_by, 'One SPV decision completes leader attendance');
+
+    foreach ([$legal, $payroll, $manager, $director] as $applicant) {
+        Auth::login($applicant);
+        Carbon::setTestNow(Carbon::parse('2031-03-05 08:00:00'));
+        $clock('in', $office['lat'], $office['lng']);
+        $direct = DB::table('attendances')->where('employee_id', $applicant->employee_id)->where('date', '2031-03-05')->first();
+        $photos[] = $direct->photo_in;
+        check($direct->verification === AV::SPV, $applicant->role.' attendance waits directly for SPV');
+        Auth::login($spv);
+        check(!AV::queue()->pluck('attendances.id')->contains($direct->id), $applicant->role.' attendance is hidden from approval before clock-out');
+        denied(fn () => $controller->review(req(['ids' => [$direct->id], 'decision' => 'approve']), $service), 'SPV cannot approve '.$applicant->role.' before clock-out');
+        Auth::login($applicant);
+        Carbon::setTestNow(Carbon::parse('2031-03-05 17:00:00'));
+        $notificationsBefore = DB::table('notifications')->where('user_id', $spv->id)->count();
+        $clock('out', $office['lat'], $office['lng']);
+        $direct = DB::table('attendances')->find($direct->id);
+        $photos[] = $direct->photo_out;
+        check(DB::table('notifications')->where('user_id', $spv->id)->count() === $notificationsBefore + 1, 'SPV receives notification for '.$applicant->role);
+        denied(fn () => $controller->review(req(['ids' => [$direct->id], 'decision' => 'approve']), $service), $applicant->role.' cannot approve own attendance');
+        Auth::login($leaderUser);
+        denied(fn () => $controller->review(req(['ids' => [$direct->id], 'decision' => 'approve']), $service), 'Leader cannot approve '.$applicant->role.' attendance');
+        Auth::login($spv);
+        check(AV::queue()->pluck('attendances.id')->contains($direct->id), 'SPV sees '.$applicant->role.' attendance after clock-out');
+        $controller->review(req(['ids' => [$direct->id], 'decision' => 'approve']), $service);
+        $direct = DB::table('attendances')->find($direct->id);
+        check($direct->verification === AV::VERIFIED && (int)$direct->spv_by === (int)$spv->id && !$direct->leader_by && !$direct->payroll_by, $applicant->role.' attendance completes after SPV approval only');
     }
-    check(DB::table('attendances')->find($own->id)->verification === AV::VERIFIED, 'SPV who approved as superior does not verify twice');
+
+    // SPV's attendance is approved only by the assigned director.
+    Auth::login($spv);
+    Carbon::setTestNow(Carbon::parse('2031-03-05 08:00:00'));
+    $clock('in', $office['lat'], $office['lng']);
+    $spvAttendance = DB::table('attendances')->where('employee_id', $spv->employee_id)->where('date', '2031-03-05')->first();
+    $photos[] = $spvAttendance->photo_in;
+    check($spvAttendance->verification === AV::DIRECTOR && (int)$spvAttendance->approver_employee_id === (int)$director->employee_id, 'SPV attendance is assigned to the director');
+    Auth::login($director);
+    denied(fn () => $controller->review(req(['ids' => [$spvAttendance->id], 'decision' => 'approve']), $service), 'Director cannot approve SPV before clock-out');
+    Auth::login($spv);
+    Carbon::setTestNow(Carbon::parse('2031-03-05 17:00:00'));
+    $notificationsBefore = DB::table('notifications')->where('user_id', $director->id)->count();
+    $clock('out', $office['lat'], $office['lng']);
+    $spvAttendance = DB::table('attendances')->find($spvAttendance->id);
+    $photos[] = $spvAttendance->photo_out;
+    check(DB::table('notifications')->where('user_id', $director->id)->count() === $notificationsBefore + 1, 'Director receives notification for SPV attendance');
+    denied(fn () => $controller->review(req(['ids' => [$spvAttendance->id], 'decision' => 'approve']), $service), 'SPV cannot approve own attendance');
+    $otherSpv = $actor('spv_hrd');
+    Auth::login($otherSpv);
+    denied(fn () => $controller->review(req(['ids' => [$spvAttendance->id], 'decision' => 'approve']), $service), 'Another SPV cannot approve SPV attendance');
+    $otherDirector = $actor('owner');
+    Auth::login($otherDirector);
+    denied(fn () => $controller->review(req(['ids' => [$spvAttendance->id], 'decision' => 'approve']), $service), 'Unassigned director cannot approve SPV attendance');
+    Auth::login($director);
+    check(AV::queue()->pluck('attendances.id')->contains($spvAttendance->id), 'Director sees SPV attendance in queue');
+    Carbon::setTestNow(Carbon::parse('2031-04-02 09:00:00'));
+    try { $service->validateAttendance($service->mutableMonth('2031-03'), false); check(false, 'Director approval pending blocks validation'); }
+    catch (Illuminate\Validation\ValidationException $e) { check(str_contains($e->getMessage(), 'Direktur'), 'Pending director approval blocks payroll attendance validation'); }
+    Carbon::setTestNow(Carbon::parse('2031-03-05 17:00:00'));
+    $directorHtml = $controller->index(Request::create('/attendance', 'GET', ['month' => '2031-03']))->render();
+    check(str_contains($directorHtml, AV::DIRECTOR) && str_contains($directorHtml, 'SPV HRD: Direktur'), 'Director page displays the SPV approval flow');
+    $controller->review(req(['ids' => [$spvAttendance->id], 'decision' => 'approve']), $service);
+    $spvAttendance = DB::table('attendances')->find($spvAttendance->id);
+    check($spvAttendance->verification === AV::VERIFIED && (int)$spvAttendance->director_by === (int)$director->id && $spvAttendance->director_at && !$spvAttendance->payroll_by, 'Director approval completes SPV attendance and records its audit');
+
+    Employee::whereIn('id', [$director->employee_id, $otherDirector->employee_id])->update(['status' => 'Nonaktif']);
+    check(AV::approverFor($spv->employee) === null && AV::initial($spv->employee_id, null) === AV::DIRECTOR, 'SPV remains pending when no active director is available');
+    Employee::whereIn('id', [$director->employee_id, $otherDirector->employee_id])->update(['status' => 'Aktif']);
+    User::whereIn('id', [$spv->id, $otherSpv->id])->update(['role' => 'employee']);
+    check(AV::initial($legal->employee_id, null) === AV::SPV, 'Staff attendance stays pending when no SPV account is available');
+    User::whereIn('id', [$spv->id, $otherSpv->id])->update(['role' => 'spv_hrd']);
 
     // Rejection: counted as absent.
     Auth::login($staffUser);
@@ -139,7 +260,7 @@ try {
 
     Auth::login($staffUser);
     check($controller->photo($row->id, 'in')->getStatusCode() === 200, 'Employee can open own attendance photo');
-    Auth::login(User::where('role', 'hrd_legal')->firstOrFail());
+    Auth::login($legal);
     denied(fn () => $controller->photo($row->id, 'in'), 'Unrelated staff cannot open attendance photos');
     Auth::login($leaderUser);
     $html = $controller->index(Request::create('/attendance', 'GET', ['month' => '2031-03']))->render();

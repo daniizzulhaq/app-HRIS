@@ -5,7 +5,7 @@ $nav = [
  'WORKSPACE'=>[['Dashboard','grid','/',null],['Data karyawan','users','/data/employees','employees'],['Departemen & jabatan','building','/organization','organization'],['Kehadiran','clock','/attendance','attendance'],['Cuti, izin & lembur','calendar','/requests',null]],
  'ADMINISTRASI'=>[['Kontrak karyawan','file','/data/contracts','contracts'],['Dokumen karyawan','folder','/data/documents','documents'],['Surat karyawan','mail','/data/letters','letters'],['Kinerja & KPI','chart','/data/performance','performance'],['Rekrutmen','briefcase','/data/vacancies','recruitment']],
  'PAYROLL & KEPATUHAN'=>[['Payroll & slip gaji','wallet','/payroll','payroll'],['Komponen gaji','wallet','/data/compensations','compensation'],['THR, bonus & potongan','spark','/data/adjustments','compensation'],['Administrasi pemerintah','shield','/data/compliance','compliance'],['Kebijakan payroll','settings','/data/policies','policies']],
- 'PERUSAHAAN'=>[['Laporan & analitik','chart','/reports','reports'],['Pengaturan','settings','/data/settings','settings'],['Lokasi absensi','building','/data/locations','settings'],['Akun & hak akses','shield','/data/accounts','accounts'],['Audit log','lock','/audit','audit']],
+ 'PERUSAHAAN'=>[['Laporan & analitik','chart','/reports','reports'],['Pengaturan','settings','/data/settings','settings'],['Lokasi absensi','building','/data/locations','settings'],['Audit log','lock','/audit','audit']],
 ];
 $nav['ADMINISTRASI'][] = ['Arsip laporan legal','shield','/data/legal','legal'];
 $nav['ADMINISTRASI'][] = ['Surat teguran & SP','file','/data/warnings','legal'];

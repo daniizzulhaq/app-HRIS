@@ -106,7 +106,7 @@ class PayrollService
         }
         $waiting = DB::table('attendances')->whereIn('verification', AttendanceVerification::PENDING)->whereBetween('date', [$start->toDateString(), $end->toDateString()])->count();
         if ($waiting) {
-            $this->fail('Masih ada '.$waiting.' absensi yang menunggu persetujuan Leader / HRD Payroll / SPV HRD pada periode ini.');
+            $this->fail('Masih ada '.$waiting.' absensi yang menunggu persetujuan Leader / HRD Payroll / SPV HRD / Direktur pada periode ini.');
         }
         $policy = $this->policy($period->month);
         foreach ($this->eligible($period->month)->get() as $e) {

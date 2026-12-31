@@ -4,7 +4,7 @@
 <div class="page-heading"><div><div class="eyebrow">{{ strtoupper($m['title']) }}</div><h1>{{ $row?'Perbarui':'Tambah' }} {{ $m['singular'] }}</h1><p>{{ $m['description'] }}</p></div><a class="button" href="/data/{{ $module }}">Kembali ke daftar</a></div>
 @if($module==='applicants')<p class="applicant-form-hint muted">Isi Bagian sesuai data Anda. Lowongan dan email boleh kosong. Untuk banyak kandidat sekaligus, <a class="text-link" href="{{ route('applicants.import') }}">import dari spreadsheet</a>.</p>@endif
 @if($module==='vacancies')<p class="applicant-form-hint muted">Untuk menambah banyak lowongan sekaligus, <a class="text-link" href="{{ route('vacancies.import') }}">import dari spreadsheet</a>.</p>@endif
-@if($module==='employees'&&!$row)<div class="notice"><x-icon name="info" /><div><strong>Akun karyawan dibuat otomatis</strong><p>Email karyawan digunakan untuk login dengan hak akses Karyawan. Password awal adalah <code>password</code>. Karyawan dapat menggantinya melalui Profil saya → Keamanan akun setelah login. Perubahan role dikelola oleh SPV HRD melalui Akun &amp; hak akses.</p></div></div>@endif
+@if($module==='employees')<div class="notice"><x-icon name="info" /><div><strong>Data karyawan dan akun dalam satu form</strong><p>SPV HRD dan HRD Payroll dapat menambah data sekaligus membuat akun untuk semua role. Lengkapi bagian Akun login &amp; hak akses di bawah.</p></div></div>@endif
 @if($module==='warnings')<div class="notice"><x-icon name="info" /><div><strong>Potongan SP mengikuti nominal dan bulan payroll yang Anda isi</strong><p>Draft belum menambah potongan. Saat surat diterbitkan, potongan SP masuk satu kali ke payroll bulan yang dipilih. Surat teguran tidak memakai potongan gaji.</p></div></div>@endif
 <form method="post" action="{{ $row?route('modules.update',[$module,$row->id]):route('modules.store',$module) }}" enctype="multipart/form-data" class="panel form-panel">@csrf @if($row)@method('put')@endif
 <div class="form-intro"><span class="stat-icon purple"><x-icon :name="$m['icon']" /></span><div><h2>Informasi {{ $m['singular'] }}</h2><p>Lengkapi data yang diperlukan. Kolom bertanda * wajib diisi.</p></div></div><div class="form-grid">
@@ -23,7 +23,9 @@
 @endif
 @if($module==='letters'&&$key==='body')<div class="full-width"><button type="button" class="button small" data-letter-template><x-icon name="spark" /> Gunakan template surat</button></div>@endif
 @if($module==='compliance'&&$key==='type')@include('modules.government-period-fields')@endif
-@endforeach</div><div class="form-footer"><span><x-icon name="lock" /> Perubahan tercatat dalam audit log.</span><div><a class="button" href="/data/{{ $module }}">Batal</a><button class="button primary" type="submit"><x-icon name="check" /> Simpan data</button></div></div></form>
+@endforeach
+@if($module==='employees')@include('modules.employee-account-fields')@endif
+</div><div class="form-footer"><span><x-icon name="lock" /> Perubahan tercatat dalam audit log.</span><div><a class="button" href="/data/{{ $module }}">Batal</a><button class="button primary" type="submit"><x-icon name="check" /> {{ $module==='employees'?'Simpan data & akun':'Simpan data' }}</button></div></div></form>
 @if($module==='vacancies')@include('modules.vacancy-structure')@endif
 @if($module==='applicants')<script type="application/json" id="applicant-platforms">@json(\App\Support\RecruitmentPlatforms::ACCOUNTS)</script>@endif
 @if($module==='compliance')<script type="application/json" id="government-schedule" data-endpoint="{{ route('government.schedule', [], false) }}" data-edit="{{ $row?'true':'false' }}">@json($governmentSchedule, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)</script>@endif

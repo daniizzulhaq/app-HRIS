@@ -6,7 +6,6 @@ use App\Models\Employee;
 use App\Models\PayrollPeriod;
 use App\Services\Activity;
 use App\Services\AttendanceVerification;
-use App\Support\Approval;
 use App\Services\PayrollService;
 use App\Support\Access;
 use Carbon\Carbon;
@@ -83,15 +82,19 @@ class AttendanceController extends Controller
                     $shift = DB::table('shifts')->find($e->shift_id);
                     $scheduled = Carbon::parse($date.' '.$shift->start_time)->addMinutes($shift->grace_minutes);
                     $late = max(0, (int) $scheduled->diffInMinutes(now(), false));
-                    $approver = Approval::approverFor($e);
+                    $approver = AttendanceVerification::approverFor($e);
                     DB::table('attendances')->insert($geo + ['employee_id' => $e->id, 'date' => $date, 'clock_in' => now(), 'late_minutes' => $late, 'status' => 'Hadir', 'location_id' => $nearest['location']->id,
                         'approver_employee_id' => $approver, 'verification' => AttendanceVerification::initial($e->id, $approver), 'created_at' => now(), 'updated_at' => now()]);
                 } else {
                     abort_unless($a && $a->clock_in && ! $a->clock_out, 422, 'Tidak ada absensi masuk yang terbuka.');
                     abort_if(Carbon::parse($a->clock_in)->diffInHours(now()) > 24, 422, 'Absensi terbuka lebih dari 24 jam. Hubungi HRD untuk koreksi.');
                     $q->update($geo + ['clock_out' => now(), 'updated_at' => now()]);
-                    if ($a->verification === AttendanceVerification::LEADER && $a->approver_employee_id) {
+                    if (in_array($a->verification, [AttendanceVerification::LEADER, AttendanceVerification::DIRECTOR], true) && $a->approver_employee_id) {
                         Activity::notify([], 'Persetujuan absensi '.$e->name.' '.$date, '/attendance', $a->approver_employee_id);
+                    } elseif ($a->verification === AttendanceVerification::SPV) {
+                        Activity::notify(['spv_hrd'], 'Persetujuan absensi '.$e->name.' '.$date, '/attendance');
+                    } elseif ($a->verification === AttendanceVerification::PAYROLL) {
+                        Activity::notify(['hrd_payroll'], 'Verifikasi absensi '.$e->name.' '.$date, '/attendance');
                     }
                 }
                 Activity::log($side === 'in' ? 'Absensi masuk' : 'Absensi pulang', 'Absensi', $e->id);
@@ -104,7 +107,7 @@ class AttendanceController extends Controller
         return back()->with('success', 'Absensi berhasil dicatat dan menunggu persetujuan.');
     }
 
-    /** Persetujuan absensi bertahap: Leader → HRD Payroll → SPV HRD. Dapat memproses beberapa absensi sekaligus. */
+    /** Persetujuan absensi sesuai jalur karyawan, staf/pimpinan, atau SPV HRD. */
     public function review(Request $r, PayrollService $service)
     {
         $d = $r->validate(['ids' => 'required|array|min:1|max:200', 'ids.*' => 'integer', 'decision' => 'required|in:approve,reject', 'note' => 'nullable|required_if:decision,reject|string|max:2000'],

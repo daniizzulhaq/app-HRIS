@@ -16,7 +16,6 @@ use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
@@ -46,6 +45,9 @@ class ModuleController extends Controller
     public function index(Request $request, string $module)
     {
         $m = $this->module($module);
+        if ($module === 'accounts') {
+            return redirect()->route('modules.index', 'employees');
+        }
         if ($module === 'applicants') {
             $rows = ApplicantData::query($request)->latest('applicants.id')->paginate(10)->withQueryString();
             return view('modules.index', compact('m', 'module', 'rows') + ['lookups' => $this->lookups($m)]);
@@ -80,6 +82,11 @@ class ModuleController extends Controller
 
     public function create(string $module)
     {
+        if ($module === 'accounts') {
+            $this->module($module);
+
+            return redirect()->route('modules.create', 'employees');
+        }
         $m = $this->module($module, true);
 
         return view('modules.form', compact('m', 'module') + ['row' => null, 'lookups' => $this->lookups($m), 'recruitmentStructure' => $this->recruitmentStructure($module), 'governmentSchedule' => $this->governmentSchedule($module)]);
@@ -87,16 +94,24 @@ class ModuleController extends Controller
 
     public function edit(string $module, int $id)
     {
+        if ($module === 'accounts') {
+            return $this->accountRedirect($id, true);
+        }
         $m = $this->module($module, true);
         $row = $this->query($m)->findOrFail($id);
+        $linkedAccount = $module === 'employees' ? User::where('employee_id', $id)->first() : null;
 
-        return view('modules.form', compact('m', 'module', 'row') + ['lookups' => $this->lookups($m), 'recruitmentStructure' => $this->recruitmentStructure($module), 'governmentSchedule' => $this->governmentSchedule($module, $row)]);
+        return view('modules.form', compact('m', 'module', 'row', 'linkedAccount') + ['lookups' => $this->lookups($m), 'recruitmentStructure' => $this->recruitmentStructure($module), 'governmentSchedule' => $this->governmentSchedule($module, $row)]);
     }
 
     public function show(string $module, int $id)
     {
+        if ($module === 'accounts') {
+            return $this->accountRedirect($id);
+        }
         $m = $this->module($module);
         $row = $this->query($m)->findOrFail($id);
+        $linkedAccount = $module === 'employees' ? User::where('employee_id', $id)->first() : null;
 
         if ($module === 'employees' && Access::can('employees', true)
             && (int) session('employee_account.employee_id') === $id
@@ -104,11 +119,21 @@ class ModuleController extends Controller
             $account = session()->pull('employee_account');
             $account['password'] = Crypt::decryptString($account['password']);
 
-            return response()->view('modules.show', compact('m', 'module', 'row', 'account') + ['lookups' => $this->lookups($m)])
+            return response()->view('modules.show', compact('m', 'module', 'row', 'account', 'linkedAccount') + ['lookups' => $this->lookups($m)])
                 ->header('Cache-Control', 'no-store, private');
         }
 
-        return view('modules.show', compact('m', 'module', 'row') + ['lookups' => $this->lookups($m)]);
+        return view('modules.show', compact('m', 'module', 'row', 'linkedAccount') + ['lookups' => $this->lookups($m)]);
+    }
+
+    private function accountRedirect(int $id, bool $edit = false)
+    {
+        $this->module('accounts');
+        $user = User::findOrFail($id);
+
+        return $user->employee_id
+            ? redirect()->route($edit ? 'modules.edit' : 'modules.show', ['employees', $user->employee_id])
+            : redirect()->route('modules.index', 'employees')->with('success', 'Kelola akun login melalui Data karyawan.');
     }
 
     public function store(Request $request, string $module)
@@ -139,15 +164,15 @@ class ModuleController extends Controller
         } as $unique) {
             $rules[$unique][] = Rule::unique($m['table'], $unique)->ignore($id);
         }
-        if ($module === 'accounts') {
-            abort_if($id === auth()->id() || ($id && in_array($row->role, ['spv_hrd', 'owner'])), 403, 'Akun pimpinan dan akun Anda dilindungi.');
-            $rules['role'] = ['required', Rule::in(['hrd_payroll', 'hrd_legal', 'manager', 'leader', 'employee'])];
-            if (! $id) {
-                $rules['password'] = ['required', 'string', 'min:12', 'max:100'];
+        $linkedAccount = $module === 'employees' && $id ? User::where('employee_id', $id)->first() : null;
+        if ($module === 'employees') {
+            $rules['email'][] = Rule::unique('users', 'email')->ignore($linkedAccount?->id);
+            $rules['account_role'] = ['sometimes', 'required', Rule::in(array_keys(Access::ROLES))];
+            $rules['password'] = ['nullable', 'string', 'min:12', 'max:100', 'confirmed'];
+            if ($linkedAccount && $linkedAccount->id === auth()->id()) {
+                $rules['account_role'] = ['sometimes', 'required', Rule::in([$linkedAccount->role])];
+                $rules['password'] = ['prohibited'];
             }
-        }
-        if ($module === 'employees' && ! $id) {
-            $rules['email'][] = Rule::unique('users', 'email');
         }
         if (isset($rules['end_date'])) {
             $rules['end_date'][] = 'after_or_equal:start_date';
@@ -181,6 +206,11 @@ class ModuleController extends Controller
             }
         }
         $data = $request->validate($rules);
+        $loginData = [];
+        if ($module === 'employees') {
+            $loginData = ['role' => $data['account_role'] ?? $linkedAccount?->role ?? 'employee', 'password' => $data['password'] ?? null];
+            unset($data['account_role'], $data['password']);
+        }
         if ($module === 'warnings') {
             $data['deduction_amount'] = $data['deduction_amount'] ?? 0;
             if ((float)$data['deduction_amount'] === 0) $data['payroll_month'] = null;
@@ -244,7 +274,7 @@ class ModuleController extends Controller
         $oldFiles = [];
         $account = null;
         try {
-            DB::transaction(function () use ($m, $module, $request, $id, $row, $data, &$newFiles, &$oldFiles, &$account) {
+            DB::transaction(function () use ($m, $module, $request, $id, $row, $data, $loginData, &$newFiles, &$oldFiles, &$account) {
                 if ($module === 'adjustments') {
                     foreach (array_unique(array_filter([$row->month, $data['month']])) as $month) {
                         app(PayrollService::class)->mutableMonth($month, false);
@@ -275,25 +305,24 @@ class ModuleController extends Controller
                         }
                     }
                 }
-                if ($module === 'accounts') {
-                    if (empty($data['password'])) {
-                        unset($data['password']);
-                    } else {
-                        $data['password'] = Hash::make($data['password']);
-                    }
-                }
                 $row->fill($data)->save();
-                if ($module === 'employees' && ! $id) {
-                    $password = 'password';
-                    $user = User::create([
-                        'name' => $row->name,
-                        'email' => $row->email,
-                        'password' => $password,
-                        'role' => 'employee',
-                        'employee_id' => $row->id,
-                    ]);
-                    $account = ['employee_id' => $row->id, 'created_by' => auth()->id(), 'email' => $user->email, 'password' => Crypt::encryptString($password)];
-                    Activity::log('Membuat akun otomatis', 'Akun', $user->id);
+                if ($module === 'employees') {
+                    $user = User::where('employee_id', $row->id)->lockForUpdate()->first();
+                    $created = ! $user;
+                    $password = $loginData['password'] ?: ($created ? 'password' : null);
+                    $user ??= new User(['employee_id' => $row->id]);
+                    $user->fill(['name' => $row->name, 'email' => $row->email, 'role' => $loginData['role']]);
+                    if ($password !== null) {
+                        $user->password = $password;
+                    }
+                    if ($user->isDirty()) {
+                        $user->save();
+                        Activity::log($created ? 'Membuat akun otomatis' : 'Memperbarui akun dari data karyawan', 'Akun', $user->id);
+                    }
+                    if ($password !== null) {
+                        $account = ['employee_id' => $row->id, 'created_by' => auth()->id(), 'email' => $user->email,
+                            'role' => $user->role, 'created' => $created, 'password' => Crypt::encryptString($password)];
+                    }
                 }
                 if ($module === 'warnings') app(WarningLetterService::class)->sync($row);
                 if ($module === 'employees' && !empty($row->manager_id)) {
@@ -316,7 +345,7 @@ class ModuleController extends Controller
             Storage::disk('local')->delete($path);
         }
 
-        $response = redirect()->route('modules.show', [$module, $row->id])->with('success', $account ? 'Data karyawan dan akun login berhasil dibuat.' : 'Data berhasil disimpan.');
+        $response = redirect()->route('modules.show', [$module, $row->id])->with('success', $module === 'employees' ? 'Data karyawan dan akun login berhasil disimpan.' : 'Data berhasil disimpan.');
         if ($account) {
             $response->with('employee_account', $account);
         }
